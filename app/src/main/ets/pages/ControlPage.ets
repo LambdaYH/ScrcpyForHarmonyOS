@@ -1664,6 +1664,7 @@ struct ControlPage {
 
     this.autoUnlockInFlight = true;
     this.activeAutoUnlockClient = client;
+    const unlockStartedAt = Date.now();
     try {
       const result = await RemoteUnlockHelper.tryUnlock(client, password, {
         onLockedDetected: () => {
@@ -1698,7 +1699,7 @@ struct ControlPage {
       LoggerControlPage.info(
         `[RemoteUnlock] completed attempted=${result.attempted} credentialSubmitted=${result.credentialSubmitted} ` +
         `success=${result.success} ` +
-        `initialState=${result.initialState} finalState=${result.finalState}`
+        `initialState=${result.initialState} finalState=${result.finalState} elapsedMs=${Date.now() - unlockStartedAt}`
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

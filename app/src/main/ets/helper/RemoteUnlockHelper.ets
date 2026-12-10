@@ -1,6 +1,7 @@
 import { NativeStreamClient } from '../client/tools/NativeStreamClient';
 import { LoggerClientStream } from './Logger';
 import { ServerManager } from './ServerManager';
+import { AdbShellCommandResult } from 'libscrcpy_native.so';
 
 export enum RemoteLockState {
   LOCKED = 'locked',
@@ -242,6 +243,7 @@ export function buildRemoteInputTextCommand(password: string): string {
 export class RemoteUnlockHelper {
   private static readonly COMMAND_DELAY_MS: number = 350;
   private static readonly SWIPE_SETTLE_MS: number = 650;
+  private static readonly FIRST_VERIFY_DELAY_MS: number = 300;
   private static readonly VERIFY_DELAY_MS: number = 1200;
 
   private static async delay(durationMs: number): Promise<void> {
@@ -322,13 +324,28 @@ export class RemoteUnlockHelper {
 
   private static async queryDisplaySize(
     client: NativeStreamClient,
-    shouldContinue?: () => boolean
+    shouldContinue?: () => boolean,
+    wakeSettled?: Promise<void>
   ): Promise<RemoteDisplaySize> {
     const fallback: RemoteDisplaySize = { width: 1080, height: 2400 };
     RemoteUnlockHelper.assertCanContinue(shouldContinue);
-    const result = await client.execShell('wm size');
+    const sizeQuery = client.execShell('wm size');
+    // The size can be read during wake-up. Sample rotation after the wake transition.
+    const rotationQuery = wakeSettled
+      ? wakeSettled.then((): Promise<number> => RemoteUnlockHelper.queryDisplayRotation(client, shouldContinue))
+      : RemoteUnlockHelper.queryDisplayRotation(client, shouldContinue);
+    let sizeOutput: string = '';
+    let rotation: number = 0;
+    await Promise.all<void>([
+      sizeQuery.then((result: AdbShellCommandResult): void => {
+        sizeOutput = result.stdout;
+      }),
+      rotationQuery.then((displayRotation: number): void => {
+        rotation = displayRotation;
+      })
+    ]);
     RemoteUnlockHelper.assertCanContinue(shouldContinue);
-    const lines: string[] = result.stdout.split('\n');
+    const lines: string[] = sizeOutput.split('\n');
     let parsed: RemoteDisplaySize | undefined = undefined;
     for (let index = 0; index < lines.length; index++) {
       const line: string = lines[index];
@@ -346,13 +363,33 @@ export class RemoteUnlockHelper {
         parsed = { width, height };
       }
     }
-    const rotation = await RemoteUnlockHelper.queryDisplayRotation(client, shouldContinue);
-    RemoteUnlockHelper.assertCanContinue(shouldContinue);
     const displaySize = applyRemoteDisplayRotation(parsed ?? fallback, rotation);
     LoggerClientStream.info(
       `[RemoteUnlock] display=${displaySize.width}x${displaySize.height} rotation=${rotation}`
     );
     return displaySize;
+  }
+
+  private static async verifyAfterEnter(
+    client: NativeStreamClient,
+    shouldContinue?: () => boolean
+  ): Promise<RemoteDeviceLockState> {
+    const verifyDeadline = Date.now() + RemoteUnlockHelper.VERIFY_DELAY_MS;
+    await RemoteUnlockHelper.delay(RemoteUnlockHelper.FIRST_VERIFY_DELAY_MS);
+    try {
+      const firstProbe = await RemoteUnlockHelper.queryDeviceLockState(client, shouldContinue);
+      if (!firstProbe.deviceLocked) {
+        return firstProbe;
+      }
+    } catch (error) {
+      RemoteUnlockHelper.assertCanContinue(shouldContinue);
+      LoggerClientStream.warn('[RemoteUnlock] early verification failed; will verify again:', error);
+    }
+    const remainingMs = verifyDeadline - Date.now();
+    if (remainingMs > 0) {
+      await RemoteUnlockHelper.delay(remainingMs);
+    }
+    return await RemoteUnlockHelper.queryDeviceLockState(client, shouldContinue);
   }
 
   private static async runUnlock(
@@ -378,13 +415,13 @@ export class RemoteUnlockHelper {
     options?.onLockedDetected?.();
 
     RemoteUnlockHelper.assertCanContinue(shouldContinue);
+    let wakeSettled: Promise<void> | undefined;
     if (!initialProbe.interactive) {
       await client.execShell('input keyevent KEYCODE_WAKEUP');
-      await RemoteUnlockHelper.delay(RemoteUnlockHelper.COMMAND_DELAY_MS);
-      RemoteUnlockHelper.assertCanContinue(shouldContinue);
+      wakeSettled = RemoteUnlockHelper.delay(RemoteUnlockHelper.COMMAND_DELAY_MS);
     }
 
-    const displaySize = await RemoteUnlockHelper.queryDisplaySize(client, shouldContinue);
+    const displaySize = await RemoteUnlockHelper.queryDisplaySize(client, shouldContinue, wakeSettled);
     const centerX = Math.round(displaySize.width * 0.5);
     const startY = Math.round(displaySize.height * 0.82);
     const endY = Math.round(displaySize.height * 0.25);
@@ -451,7 +488,9 @@ export class RemoteUnlockHelper {
     const preEnterObservedState = preEnterProbe.deviceLocked
       ? RemoteLockState.LOCKED
       : RemoteLockState.UNLOCKED;
-    const preEnterTargetState = await RemoteUnlockHelper.queryLockInputTarget(client, shouldContinue);
+    const preEnterTargetState = !preEnterProbe.deviceLocked
+      ? RemoteLockInputTargetState.OTHER
+      : await RemoteUnlockHelper.queryLockInputTarget(client, shouldContinue);
     const preEnterState = !preEnterProbe.deviceLocked
       ? RemoteLockState.UNLOCKED
       : (preEnterProbe.keyguardShowing && preEnterTargetState === RemoteLockInputTargetState.KEYGUARD
@@ -473,10 +512,8 @@ export class RemoteUnlockHelper {
 
     RemoteUnlockHelper.assertCanContinue(shouldContinue);
     await client.execShell('input keyevent KEYCODE_ENTER');
-    await RemoteUnlockHelper.delay(RemoteUnlockHelper.VERIFY_DELAY_MS);
-    RemoteUnlockHelper.assertCanContinue(shouldContinue);
 
-    const finalProbe = await RemoteUnlockHelper.queryDeviceLockState(client, shouldContinue);
+    const finalProbe = await RemoteUnlockHelper.verifyAfterEnter(client, shouldContinue);
     const finalObservedState = finalProbe.deviceLocked ? RemoteLockState.LOCKED : RemoteLockState.UNLOCKED;
     const finalTargetState = !finalProbe.deviceLocked
       ? RemoteLockInputTargetState.OTHER
