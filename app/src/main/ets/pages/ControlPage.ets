@@ -7,7 +7,8 @@ import { ServerManager } from '../helper/ServerManager';
 import { ClientSessionManager } from '../helper/ClientSessionManager';
 import { AdbTransferCancellationController, AdbTransferService } from '../helper/AdbTransferService';
 import { HdsImmersiveHelper } from '../helper/HdsImmersiveHelper';
-import { REMOTE_UNLOCK_CANCELLED_ERROR, RemoteUnlockHelper } from '../helper/RemoteUnlockHelper';
+import { REMOTE_UNLOCK_CANCELLED_ERROR, RemoteLockState, RemoteUnlockHelper } from '../helper/RemoteUnlockHelper';
+import { RemoteUnlockPasswordDialog } from '../components/RemoteUnlockPasswordDialog';
 import { TransferCenterSheetView } from '../components/TransferCenterSheetView';
 import { AdbConsoleView } from '../components/AdbConsoleView';
 import { AdbExecOutcome } from '../entity/AdbCommand';
@@ -122,6 +123,13 @@ struct ControlPage {
   private activeAutoUnlockClient?: NativeStreamClient;
   private pendingAutoUnlockClient?: NativeStreamClient;
   private credentialSubmittedAutoUnlockClient?: NativeStreamClient;
+  private manualUnlockClient?: NativeStreamClient;
+  private manualUnlockDialog?: CustomDialogController;
+  private reopenManualUnlockPasswordScreen: boolean = false;
+  private manualUnlockPromptTimer: number = -1;
+  private readonly MANUAL_UNLOCK_PROMPT_TIMEOUT_MS: number = 10000;
+  @State private showManualUnlockPrompt: boolean = false;
+  @State private manualUnlockInFlight: boolean = false;
   private isTransferBusy: boolean = false;
   @StorageLink(TRANSFER_CENTER_OPEN_REQUEST_KEY) @Watch('onTransferCenterOpenRequestChange')
   private transferCenterOpenRequested: boolean = false;
@@ -569,6 +577,58 @@ struct ControlPage {
   }
 
   @Builder
+  private ManualUnlockPrompt() {
+    Row({ space: 2 }) {
+      Button() {
+        Row({ space: 8 }) {
+          if (this.manualUnlockInFlight) {
+            LoadingProgress()
+              .width(18)
+              .height(18)
+              .color($r('app.color.btn_primary'))
+          } else {
+            SymbolGlyph($r('sys.symbol.lock_open'))
+              .fontSize(18)
+              .fontColor([$r('app.color.btn_primary')])
+          }
+          Text(this.manualUnlockInFlight
+            ? $r('app.string.remote_manual_unlock_in_progress')
+            : $r('app.string.remote_manual_unlock'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.text_primary'))
+        }
+        .padding({ left: 14, right: 10 })
+      }
+      .id('remote_unlock_prompt')
+      .height(42)
+      .backgroundColor(Color.Transparent)
+      .enabled(!this.manualUnlockInFlight)
+      .onClick((): void => this.openManualUnlockDialog())
+
+      Button() {
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(14)
+          .fontColor([$r('app.color.text_secondary')])
+      }
+      .id('remote_unlock_dismiss')
+      .width(36)
+      .height(42)
+      .backgroundColor(Color.Transparent)
+      .accessibilityText($r('app.string.about_close'))
+      .onClick((): void => this.dismissManualUnlockPrompt())
+    }
+    .height(44)
+    .padding({ right: 4 })
+    .backgroundColor($r('app.color.bg_card'))
+    .borderRadius(22)
+    .shadow({ radius: 12, color: '#33000000', offsetX: 0, offsetY: 3 })
+    .position({ x: '50%', y: '72%' })
+    .markAnchor({ x: '50%', y: '50%' })
+    .zIndex(this.showLoading ? 101 : 0)
+  }
+
+  @Builder
   private MainFabNode() {
     Column()
       .width(this.FAB_SIZE)
@@ -708,6 +768,7 @@ struct ControlPage {
   private applyStreamUnavailableStatus(status: string, resetSurface: boolean = true): void {
     this.showLoading = true;
     this.showControlPanel = false;
+    this.resetManualUnlock();
     this.showPullFileBrowser = false;
     this.remoteBrowserRequestToken++;
     this.remoteDirectoryLoading = false;
@@ -968,6 +1029,10 @@ struct ControlPage {
     AppStorage.setOrCreate<boolean>(TRANSFER_CENTER_OPEN_REQUEST_KEY, false);
     this.showTransferCenterSheet = true;
   }
+
+  onPageHide(): void {
+    this.closeManualUnlockDialog();
+  }
   
   aboutToDisappear() {
     LoggerControlPage.info(
@@ -1065,6 +1130,7 @@ struct ControlPage {
   private stopCurrentSession(reason: string): void {
     const previousClient = this.nativeClient;
     this.nativeClient = undefined;
+    this.resetManualUnlock();
     this.isConnected = false;
     this.isStarted = false;
     this.isStartingSession = false;
@@ -1341,7 +1407,7 @@ struct ControlPage {
 
   private requestKeyboardFocus(): void {
     setTimeout(() => {
-      if (!this.isPageActive || this.showAdbConsole) {
+      if (!this.isPageActive || this.showAdbConsole || this.manualUnlockDialog) {
         return;
       }
       try {
@@ -1353,7 +1419,7 @@ struct ControlPage {
   }
 
   private handleKeyboardEvent(event: KeyEvent): boolean {
-    if (!this.isConnected || this.showPullFileBrowser || this.showAdbConsole ||
+    if (!this.isConnected || this.showPullFileBrowser || this.showAdbConsole || this.manualUnlockDialog ||
       !this.keyboardUhid?.isCreated()) {
       return false;
     }
@@ -1608,6 +1674,16 @@ struct ControlPage {
         }
         this.keyboardUhid?.handleUhidOutput(data);
       },
+      onAdbReady: () => {
+        if (!this.isUnlockSessionActive(client)) {
+          return;
+        }
+        if (this.device?.lockScreenPassword?.trim()) {
+          void this.tryAutoUnlock(client);
+        } else {
+          void this.detectManualUnlock(client);
+        }
+      },
       onFirstFrame: () => {
         if (this.nativeClient !== client) {
           return;
@@ -1618,7 +1694,6 @@ struct ControlPage {
         this.isHandlingTerminalSession = false;
         this.applyConnectedStatus();
         this.requestKeyboardFocus();
-        void this.tryAutoUnlock(client);
       },
       onWaitAuth: () => {
         if (this.nativeClient !== client) {
@@ -1638,14 +1713,155 @@ struct ControlPage {
     ClientSessionManager.getInstance().register(this.nativeClient);
   }
 
+  private isUnlockSessionActive(client: NativeStreamClient): boolean {
+    return this.nativeClient === client && this.isPageActive &&
+      !this.isExiting && !this.isHandlingTerminalSession && client.isSessionActive();
+  }
+
+  private isManualUnlockSessionActive(client: NativeStreamClient): boolean {
+    return this.manualUnlockClient === client && this.isUnlockSessionActive(client);
+  }
+
+  private async detectManualUnlock(client: NativeStreamClient): Promise<void> {
+    const probeData = this.remoteLockStateJarData;
+    if (!probeData || probeData.byteLength === 0 || this.manualUnlockClient === client) {
+      return;
+    }
+    this.manualUnlockClient = client;
+    try {
+      const state = await RemoteUnlockHelper.detectLockState(client, probeData,
+        (): boolean => this.isManualUnlockSessionActive(client));
+      if (state === RemoteLockState.LOCKED && this.isManualUnlockSessionActive(client)) {
+        this.showManualUnlockPrompt = true;
+        this.startManualUnlockPromptTimer();
+      }
+    } catch (err) {
+      if (this.isManualUnlockSessionActive(client)) {
+        LoggerControlPage.warn('[RemoteUnlock] Could not detect lock state for manual unlock:', err);
+      }
+    }
+  }
+
+  private startManualUnlockPromptTimer(): void {
+    this.clearManualUnlockPromptTimer();
+    this.manualUnlockPromptTimer = setTimeout((): void => {
+      this.manualUnlockPromptTimer = -1;
+      this.showManualUnlockPrompt = false;
+    }, this.MANUAL_UNLOCK_PROMPT_TIMEOUT_MS);
+  }
+
+  private clearManualUnlockPromptTimer(): void {
+    if (this.manualUnlockPromptTimer !== -1) {
+      clearTimeout(this.manualUnlockPromptTimer);
+      this.manualUnlockPromptTimer = -1;
+    }
+  }
+
+  private dismissManualUnlockPrompt(): void {
+    this.clearManualUnlockPromptTimer();
+    this.showManualUnlockPrompt = false;
+  }
+
+  private openManualUnlockDialog(): void {
+    const client = this.manualUnlockClient;
+    if (!client || !this.showManualUnlockPrompt || !this.isManualUnlockSessionActive(client) ||
+      this.manualUnlockInFlight || this.manualUnlockDialog) {
+      return;
+    }
+    this.clearManualUnlockPromptTimer();
+    this.manualUnlockDialog = new CustomDialogController({
+      builder: RemoteUnlockPasswordDialog({
+        onConfirm: (password: string): void => {
+          if (this.manualUnlockDialog !== dialog) {
+            return;
+          }
+          void this.submitManualUnlock(client, password);
+          this.closeManualUnlockDialog();
+        }
+      }),
+      alignment: DialogAlignment.Center,
+      autoCancel: true,
+      customStyle: true,
+      onDidDisappear: (): void => {
+        if (this.manualUnlockDialog === dialog) {
+          this.manualUnlockDialog = undefined;
+          if (this.showManualUnlockPrompt && !this.manualUnlockInFlight && this.isManualUnlockSessionActive(client)) {
+            this.startManualUnlockPromptTimer();
+          }
+        }
+      }
+    });
+    const dialog = this.manualUnlockDialog;
+    dialog.open();
+  }
+
+  private closeManualUnlockDialog(): void {
+    const dialog = this.manualUnlockDialog;
+    this.manualUnlockDialog = undefined;
+    dialog?.close();
+  }
+
+  private resetManualUnlock(): void {
+    this.manualUnlockClient = undefined;
+    this.reopenManualUnlockPasswordScreen = false;
+    this.dismissManualUnlockPrompt();
+    this.manualUnlockInFlight = false;
+    this.closeManualUnlockDialog();
+  }
+
+  private async submitManualUnlock(client: NativeStreamClient, password: string): Promise<void> {
+    const probeData = this.remoteLockStateJarData;
+    if (!probeData || !password.trim() || this.manualUnlockInFlight || !this.isManualUnlockSessionActive(client)) {
+      return;
+    }
+    this.manualUnlockInFlight = true;
+    const reopenPasswordScreen = this.reopenManualUnlockPasswordScreen;
+    this.reopenManualUnlockPasswordScreen = false;
+    try {
+      const result = await RemoteUnlockHelper.tryUnlock(client, password, {
+        probeData,
+        reopenPasswordScreen,
+        shouldContinue: (): boolean => this.isManualUnlockSessionActive(client)
+      });
+      if (!this.isManualUnlockSessionActive(client)) {
+        return;
+      }
+      if (result.success) {
+        this.dismissManualUnlockPrompt();
+        return;
+      }
+      this.reopenManualUnlockPasswordScreen = result.credentialSubmitted &&
+        result.finalState === RemoteLockState.LOCKED;
+    } catch (_) {
+      if (this.isManualUnlockSessionActive(client)) {
+        LoggerControlPage.warn('[RemoteUnlock] Manual unlock failed');
+      }
+    } finally {
+      if (this.manualUnlockClient === client) {
+        this.manualUnlockInFlight = false;
+      }
+    }
+    if (!this.isManualUnlockSessionActive(client)) {
+      return;
+    }
+    if (this.showManualUnlockPrompt && !this.manualUnlockDialog) {
+      this.startManualUnlockPromptTimer();
+    }
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: $r('app.string.remote_manual_unlock_failed') });
+    } catch (err) {
+      LoggerControlPage.warn('[RemoteUnlock] Could not show failure message:', err);
+    }
+  }
+
   private async tryAutoUnlock(client: NativeStreamClient): Promise<void> {
     const password = this.device?.lockScreenPassword ?? '';
-    if (!password.trim() || this.nativeClient !== client || !this.isPageActive || this.isExiting) {
+    if (!password.trim() || !this.isUnlockSessionActive(client)) {
       return;
     }
 
     if (this.autoUnlockInFlight) {
-      // A reconnect may reach its first frame while the old client's lock
+      // A reconnect may finish ADB setup while the old client's lock
       // query is unwinding. Queue only the new client and never overlap two
       // credential flows for the same control page.
       if (this.activeAutoUnlockClient !== client) {
@@ -1668,7 +1884,7 @@ struct ControlPage {
     try {
       const result = await RemoteUnlockHelper.tryUnlock(client, password, {
         onLockedDetected: () => {
-          if (this.nativeClient !== client || !this.isPageActive || this.isExiting) {
+          if (!this.isUnlockSessionActive(client)) {
             return;
           }
           try {
@@ -1682,9 +1898,7 @@ struct ControlPage {
         onCredentialSubmitted: () => {
           this.credentialSubmittedAutoUnlockClient = client;
         },
-        shouldContinue: () => {
-          return this.nativeClient === client && this.isPageActive && !this.isExiting && client.isSessionActive();
-        }
+        shouldContinue: (): boolean => this.isUnlockSessionActive(client)
       });
       // A confirmed unlock makes a future reconnect safe to evaluate again.
       // Keep the guard only when submission failed or the final state is
@@ -1757,6 +1971,9 @@ struct ControlPage {
       }
       void this.setWindowKeepScreenOn(true);
     } catch (err) {
+      if (this.nativeClient === client) {
+        this.resetManualUnlock();
+      }
       this.stopStepTimer(); // Stop timer on failure
       await this.setWindowKeepScreenOn(false);
       this.isStarted = false;
@@ -2877,6 +3094,10 @@ struct ControlPage {
         }
 
         this.MainFabNode()
+
+        if (this.showManualUnlockPrompt && !this.showControlPanel) {
+          this.ManualUnlockPrompt()
+        }
       }
       .width('100%')
       .layoutWeight(1) // 占用剩余空间，让底部导航栏不覆盖视频

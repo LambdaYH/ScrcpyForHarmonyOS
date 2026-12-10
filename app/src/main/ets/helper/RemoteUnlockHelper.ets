@@ -24,6 +24,8 @@ export interface RemoteUnlockResult {
 }
 
 export interface RemoteUnlockOptions {
+  probeData?: ArrayBuffer;
+  reopenPasswordScreen?: boolean;
   onCredentialSubmitted?: () => void;
   onLockedDetected?: () => void;
   shouldContinue?: () => boolean;
@@ -242,6 +244,7 @@ export function buildRemoteInputTextCommand(password: string): string {
 
 export class RemoteUnlockHelper {
   private static readonly COMMAND_DELAY_MS: number = 350;
+  private static readonly BACK_SETTLE_MS: number = 400;
   private static readonly SWIPE_SETTLE_MS: number = 650;
   private static readonly FIRST_VERIFY_DELAY_MS: number = 300;
   private static readonly VERIFY_DELAY_MS: number = 1200;
@@ -415,12 +418,42 @@ export class RemoteUnlockHelper {
     options?.onLockedDetected?.();
 
     RemoteUnlockHelper.assertCanContinue(shouldContinue);
+    let preparationProbe = initialProbe;
+    if (options?.reopenPasswordScreen && initialProbe.interactive && initialProbe.keyguardShowing) {
+      const currentTarget = await RemoteUnlockHelper.queryLockInputTarget(client, shouldContinue);
+      if (currentTarget !== RemoteLockInputTargetState.KEYGUARD) {
+        return {
+          attempted: false,
+          credentialSubmitted: false,
+          success: false,
+          initialState,
+          finalState: RemoteLockState.UNKNOWN
+        };
+      }
+
+      // Some lock screens leave focus outside the PIN field after a failed attempt.
+      LoggerClientStream.info('[RemoteUnlock] reopening the password screen for manual retry');
+      RemoteUnlockHelper.assertCanContinue(shouldContinue);
+      await client.execShell('input keyevent KEYCODE_BACK');
+      await RemoteUnlockHelper.delay(RemoteUnlockHelper.BACK_SETTLE_MS);
+      preparationProbe = await RemoteUnlockHelper.queryDeviceLockState(client, shouldContinue);
+      if (!preparationProbe.deviceLocked) {
+        return {
+          attempted: true,
+          credentialSubmitted: false,
+          success: true,
+          initialState,
+          finalState: RemoteLockState.UNLOCKED
+        };
+      }
+    }
+
     let wakeSettled: Promise<void> | undefined;
-    if (!initialProbe.interactive) {
+    if (!preparationProbe.interactive) {
+      RemoteUnlockHelper.assertCanContinue(shouldContinue);
       await client.execShell('input keyevent KEYCODE_WAKEUP');
       wakeSettled = RemoteUnlockHelper.delay(RemoteUnlockHelper.COMMAND_DELAY_MS);
     }
-
     const displaySize = await RemoteUnlockHelper.queryDisplaySize(client, shouldContinue, wakeSettled);
     const centerX = Math.round(displaySize.width * 0.5);
     const startY = Math.round(displaySize.height * 0.82);
@@ -428,7 +461,6 @@ export class RemoteUnlockHelper {
     RemoteUnlockHelper.assertCanContinue(shouldContinue);
     await client.execShell(`input swipe ${centerX} ${startY} ${centerX} ${endY} 300`);
     await RemoteUnlockHelper.delay(RemoteUnlockHelper.SWIPE_SETTLE_MS);
-    RemoteUnlockHelper.assertCanContinue(shouldContinue);
 
     // Waking the screen can trigger face/fingerprint unlock, and an app may
     // also become an occluding show-when-locked window. Re-check immediately
@@ -477,7 +509,17 @@ export class RemoteUnlockHelper {
     // credential twice on the remote device.
     RemoteUnlockHelper.assertCanContinue(shouldContinue);
     options?.onCredentialSubmitted?.();
-    await client.execShellSensitive(buildRemoteInputTextCommand(password));
+    const inputResult = await client.execShellSensitive(buildRemoteInputTextCommand(password));
+    if (inputResult.exitCodeReliable && inputResult.exitCode !== 0) {
+      LoggerClientStream.warn(`[RemoteUnlock] credential input exited with code ${inputResult.exitCode}`);
+      return {
+        attempted: true,
+        credentialSubmitted: true,
+        success: false,
+        initialState,
+        finalState: RemoteLockState.UNKNOWN
+      };
+    }
     await RemoteUnlockHelper.delay(RemoteUnlockHelper.COMMAND_DELAY_MS);
     RemoteUnlockHelper.assertCanContinue(shouldContinue);
 
@@ -554,12 +596,31 @@ export class RemoteUnlockHelper {
     }
   }
 
+  static async detectLockState(
+    client: NativeStreamClient,
+    probeData: ArrayBuffer,
+    shouldContinue?: () => boolean
+  ): Promise<RemoteLockState> {
+    RemoteUnlockHelper.assertCanContinue(shouldContinue);
+    try {
+      await client.uploadRemoteLockStateProbe(probeData);
+      const state = await RemoteUnlockHelper.queryDeviceLockState(client, shouldContinue);
+      return state.deviceLocked ? RemoteLockState.LOCKED : RemoteLockState.UNLOCKED;
+    } finally {
+      await RemoteUnlockHelper.removeRemoteLockStateProbe(client);
+    }
+  }
+
   static async tryUnlock(
     client: NativeStreamClient,
     password: string,
     options?: RemoteUnlockOptions
   ): Promise<RemoteUnlockResult> {
     try {
+      if (options?.probeData) {
+        RemoteUnlockHelper.assertCanContinue(options.shouldContinue);
+        await client.uploadRemoteLockStateProbe(options.probeData);
+      }
       return await RemoteUnlockHelper.runUnlock(client, password, options);
     } finally {
       // The probe must remain available for all lock-state checks in one

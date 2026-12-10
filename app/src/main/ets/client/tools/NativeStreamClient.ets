@@ -10,6 +10,7 @@ export interface NativeStreamListener {
   onDisconnect: (reason: string) => void;
   onError: (error: string) => void;
   onClipboard: (text: string) => void;
+  onAdbReady?: () => void;
   onFirstFrame?: () => void;
   onWaitAuth?: () => void;
   onUhidOutput?: (data: string) => void;
@@ -94,6 +95,7 @@ export class NativeStreamClient {
         }
       );
       this.throwIfStoppedOrStale(generation);
+      this.listener?.onAdbReady?.();
 
       const eventCallback = this.createNativeEventCallback();
       if (this.device.forceAdbForward) {
@@ -162,6 +164,11 @@ export class NativeStreamClient {
 
   async listRemoteDirectory(remotePath: string): Promise<Array<libscrcpy.RemoteFileEntry>> {
     return await this.clientStream.listRemoteDirectory(remotePath);
+  }
+
+  async uploadRemoteLockStateProbe(data: ArrayBuffer): Promise<void> {
+    this.assertSessionActive();
+    await this.clientStream.pushFile(data, ServerManager.getRemoteLockStatePath(this.getAdbId()));
   }
 
   async execShell(cmd: string): Promise<libscrcpy.AdbShellCommandResult> {

@@ -661,6 +661,22 @@
             "value": "Remote device is locked. Attempting to unlock..."
         },
         {
+          "name": "remote_manual_unlock",
+          "value": "Unlock phone"
+        },
+        {
+          "name": "remote_manual_unlock_password_hint",
+          "value": "Enter the remote phone's screen lock password"
+        },
+        {
+          "name": "remote_manual_unlock_in_progress",
+          "value": "Unlocking…"
+        },
+        {
+          "name": "remote_manual_unlock_failed",
+          "value": "Could not unlock the phone. Check the password and try again."
+        },
+        {
             "name": "keep_screen_on_while_connected",
             "value": "Keep Screen On While Connected"
         },

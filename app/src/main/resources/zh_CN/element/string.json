@@ -649,6 +649,22 @@
             "value": "检测到被控端已锁屏，正在尝试解锁"
         },
         {
+          "name": "remote_manual_unlock",
+          "value": "解锁手机"
+        },
+        {
+          "name": "remote_manual_unlock_password_hint",
+          "value": "输入被控手机的锁屏密码"
+        },
+        {
+          "name": "remote_manual_unlock_in_progress",
+          "value": "正在解锁…"
+        },
+        {
+          "name": "remote_manual_unlock_failed",
+          "value": "未能解锁手机，请检查密码后重试。"
+        },
+        {
             "name": "keep_screen_on_while_connected",
             "value": "连接时保持屏幕常亮"
         },
