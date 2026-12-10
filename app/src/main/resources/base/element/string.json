@@ -2139,6 +2139,10 @@
     {
       "name": "adb_template_brightness",
       "value": "Screen brightness"
+    },
+    {
+      "name": "adb_template_input_text",
+      "value": "Input text"
     }
   ]
 }

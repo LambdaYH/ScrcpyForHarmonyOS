@@ -124,9 +124,13 @@ export struct AdbConsoleView {
     const list: AdbCommandTemplate[] = [
       { label: $r('app.string.adb_template_battery'), command: 'dumpsys battery' },
       { label: $r('app.string.adb_template_packages'), command: 'pm list packages -3' },
-      { label: $r('app.string.adb_template_brightness'), command: 'settings get system screen_brightness' }
+      { label: $r('app.string.adb_template_brightness'), command: 'settings get system screen_brightness' },
+      { label: $r('app.string.adb_template_input_text'), command: "input text ''" }
     ];
-    return list;
+    return list.filter((template: AdbCommandTemplate): boolean => {
+      return !this.commands.some((item: QuickAdbCommand): boolean =>
+        AdbCommandUtils.normalizeCommand(item.command) === template.command);
+    });
   }
 
   private async send(): Promise<void> {
@@ -711,22 +715,11 @@ export struct AdbConsoleView {
   }
 
   @Builder
-  private EmptyState() {
-    Column({ space: 10 }) {
-      Text($r('app.string.adb_console_empty_title'))
-        .fontSize(14)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.text_primary'))
-
-      Text($r('app.string.adb_console_empty_desc'))
-        .fontSize(12)
-        .fontColor($r('app.color.text_secondary'))
-        .textAlign(TextAlign.Center)
-
+  private TemplateSuggestions() {
+    Column({ space: 6 }) {
       Text($r('app.string.adb_console_templates'))
         .fontSize(12)
         .fontColor($r('app.color.text_tertiary'))
-        .margin({ top: 6 })
 
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center }) {
         ForEach(this.templates(), (template: AdbCommandTemplate) => {
@@ -743,6 +736,24 @@ export struct AdbConsoleView {
         }, (template: AdbCommandTemplate) => template.command)
       }
       .width('100%')
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private EmptyState() {
+    Column({ space: 10 }) {
+      Text($r('app.string.adb_console_empty_title'))
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+
+      Text($r('app.string.adb_console_empty_desc'))
+        .fontSize(12)
+        .fontColor($r('app.color.text_secondary'))
+        .textAlign(TextAlign.Center)
+
+      this.TemplateSuggestions()
     }
     .width('100%')
     .padding(16)
@@ -948,8 +959,11 @@ export struct AdbConsoleView {
   @Builder
   private ManageView() {
     Column() {
-      Column() {
+      Column({ space: 10 }) {
         this.SectionHeader(true)
+        if (this.loaded && this.commands.length < 50 && this.templates().length > 0) {
+          this.TemplateSuggestions()
+        }
       }
       .width('100%')
       .padding({ left: 16, right: 16, top: 4 })

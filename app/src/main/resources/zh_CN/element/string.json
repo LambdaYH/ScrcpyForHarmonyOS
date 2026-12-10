@@ -2087,6 +2087,10 @@
     {
       "name": "adb_template_brightness",
       "value": "屏幕亮度"
+    },
+    {
+      "name": "adb_template_input_text",
+      "value": "输入文本"
     }
   ]
 }
