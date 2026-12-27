@@ -207,9 +207,14 @@ int32_t VideoDecoderNative::Init(const char* codecType, const char* surfaceId, i
     } else if (strcmp(codecType_.c_str(), "vp9") == 0) {
         mimeType = OH_AVCODEC_MIMETYPE_VIDEO_VP9;
     }
+    OH_LOG_INFO(LOG_APP,
+                "[Native] Init decoder codec=%{public}s mime=%{public}s size=%{public}dx%{public}d configured=%{public}dx%{public}d surface=%{public}s",
+                codecType_.c_str(), mimeType, width, height, configuredWidth, configuredHeight,
+                surfaceId ? surfaceId : "<null>");
     decoder_ = OH_VideoDecoder_CreateByMime(mimeType);
     if (decoder_ == nullptr) {
-        OH_LOG_ERROR(LOG_APP, "[Native] Create decoder failed");
+        OH_LOG_ERROR(LOG_APP, "[Native] Create decoder failed codec=%{public}s mime=%{public}s",
+                     codecType_.c_str(), mimeType);
         return -1;
     }
 
@@ -273,7 +278,8 @@ int32_t VideoDecoderNative::Init(const char* codecType, const char* surfaceId, i
     }
     int32_t windowRet = OH_NativeWindow_CreateNativeWindowFromSurfaceId(surfaceIdNum, &window_);
     if (windowRet != 0 || window_ == nullptr) {
-        OH_LOG_ERROR(LOG_APP, "[Native] Create NativeWindow failed");
+        OH_LOG_ERROR(LOG_APP, "[Native] Create NativeWindow failed ret=%{public}d surfaceId=%{public}s",
+                     windowRet, surfaceId);
         Release();
         return -1;
     }
@@ -284,14 +290,14 @@ int32_t VideoDecoderNative::Init(const char* codecType, const char* surfaceId, i
     }
     ret = OH_VideoDecoder_SetSurface(decoder_, window_);
     if (ret != AV_ERR_OK) {
-        OH_LOG_ERROR(LOG_APP, "[Native] SetSurface failed");
+        OH_LOG_ERROR(LOG_APP, "[Native] SetSurface failed ret=%{public}d", ret);
         Release();
         return ret;
     }
 
     ret = OH_VideoDecoder_Prepare(decoder_);
     if (ret != AV_ERR_OK) {
-        OH_LOG_ERROR(LOG_APP, "[Native] Prepare failed");
+        OH_LOG_ERROR(LOG_APP, "[Native] Prepare failed ret=%{public}d", ret);
         Release();
         return ret;
     }

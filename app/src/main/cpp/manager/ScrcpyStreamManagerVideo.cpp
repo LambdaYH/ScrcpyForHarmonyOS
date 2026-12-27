@@ -116,7 +116,9 @@ void ScrcpyStreamManager::videoThreadFunc() {
                                               config_.videoFrameRate);
         if (initRet != 0) {
             OH_LOG_ERROR(LOG_APP, "[VideoThread] Decoder init failed: %{public}d", initRet);
-            emitEvent("error", "Video decoder init failed");
+            emitEvent("error", "Video decoder init failed: codec=" + codecType +
+                " size=" + std::to_string(width) + "x" + std::to_string(height) +
+                " ret=" + std::to_string(initRet));
             videoReaderDone_.store(true);
             videoPackets_.notifyAll();
             return;

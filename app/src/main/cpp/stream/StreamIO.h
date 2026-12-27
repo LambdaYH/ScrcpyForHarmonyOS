@@ -49,7 +49,10 @@ void applyPacketMeta(EncodedVideoPacket* packet, const ScrcpyPacketMeta& meta);
 void applyPacketMeta(EncodedAudioPacket* packet, const ScrcpyPacketMeta& meta);
 
 namespace scrcpy_protocol {
-constexpr uint64_t PACKET_FLAG_SESSION = UINT64_C(1) << 63;
+// Session metadata is a 12-byte packet made of three big-endian u32 values:
+// flags, width and height. Media packets use an 8-byte PTS/flags field instead.
+constexpr uint32_t SESSION_PACKET_FLAG = UINT32_C(1) << 31;
+constexpr uint32_t SESSION_CLIENT_RESIZED_FLAG = UINT32_C(1);
 constexpr uint64_t PACKET_FLAG_CONFIG = UINT64_C(1) << 62;
 constexpr uint64_t PACKET_FLAG_KEY_FRAME = UINT64_C(1) << 61;
 constexpr uint64_t PACKET_PTS_MASK = PACKET_FLAG_KEY_FRAME - 1;
@@ -95,19 +98,21 @@ ScrcpyPacketMeta readScrcpyVideoPacketMeta(ReadFn&& readToBuffer,
                                            uint8_t* sizeBuf,
                                            int32_t maxFrameSize,
                                            const char* threadTag) {
-    readToBuffer(ptsBuf, 8);
-    const uint64_t ptsRaw = static_cast<uint64_t>(readInt64BEValue(ptsBuf));
+    // Session packets have a 32-bit flags word, unlike media packets whose
+    // first field is an eight-byte PTS/flags value.
+    readToBuffer(ptsBuf, 4);
+    const uint32_t sessionFlags = static_cast<uint32_t>(readInt32BEValue(ptsBuf));
 
-    if ((ptsRaw & scrcpy_protocol::PACKET_FLAG_SESSION) != 0) {
+    if ((sessionFlags & scrcpy_protocol::SESSION_PACKET_FLAG) != 0) {
         // A session packet has no payload. Its 12-byte body contains a 32-bit
-        // width and height after the 64-bit session flag field.
+        // width and height after the 32-bit flags field.
         readToBuffer(sizeBuf, 4);
         uint8_t heightBuf[4];
         readToBuffer(heightBuf, 4);
 
         ScrcpyPacketMeta meta;
         meta.isSession = true;
-        meta.clientResized = (static_cast<uint32_t>(readInt32BEValue(ptsBuf + 4)) & 1U) != 0;
+        meta.clientResized = (sessionFlags & scrcpy_protocol::SESSION_CLIENT_RESIZED_FLAG) != 0;
         meta.sessionWidth = readInt32BEValue(sizeBuf);
         meta.sessionHeight = readInt32BEValue(heightBuf);
         if (meta.sessionWidth <= 0 || meta.sessionHeight <= 0) {
@@ -116,6 +121,8 @@ ScrcpyPacketMeta readScrcpyVideoPacketMeta(ReadFn&& readToBuffer,
         return meta;
     }
 
+    readToBuffer(ptsBuf + 4, 4);
+    const uint64_t ptsRaw = static_cast<uint64_t>(readInt64BEValue(ptsBuf));
     readToBuffer(sizeBuf, 4);
     const uint32_t frameSize = static_cast<uint32_t>(readInt32BEValue(sizeBuf));
     return decodeScrcpyMediaPacketMeta(ptsRaw, frameSize, maxFrameSize, threadTag);
