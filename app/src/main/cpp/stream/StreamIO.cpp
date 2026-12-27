@@ -10,14 +10,15 @@ int32_t readInt32BEValue(const uint8_t* data) {
 }
 
 int64_t readInt64BEValue(const uint8_t* data) {
-    return (static_cast<int64_t>(data[0]) << 56) |
-           (static_cast<int64_t>(data[1]) << 48) |
-           (static_cast<int64_t>(data[2]) << 40) |
-           (static_cast<int64_t>(data[3]) << 32) |
-           (static_cast<int64_t>(data[4]) << 24) |
-           (static_cast<int64_t>(data[5]) << 16) |
-           (static_cast<int64_t>(data[6]) << 8) |
-           (static_cast<int64_t>(data[7]));
+    uint64_t value = (static_cast<uint64_t>(data[0]) << 56) |
+                     (static_cast<uint64_t>(data[1]) << 48) |
+                     (static_cast<uint64_t>(data[2]) << 40) |
+                     (static_cast<uint64_t>(data[3]) << 32) |
+                     (static_cast<uint64_t>(data[4]) << 24) |
+                     (static_cast<uint64_t>(data[5]) << 16) |
+                     (static_cast<uint64_t>(data[6]) << 8) |
+                     static_cast<uint64_t>(data[7]);
+    return static_cast<int64_t>(value);
 }
 
 std::unique_ptr<IByteStream> createByteStream(Adb* adb, AdbChannel* channel, AdbStream* stream, const char* debugName) {

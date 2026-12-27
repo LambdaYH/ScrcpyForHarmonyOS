@@ -13,7 +13,7 @@ export class Device {
   type: number = Device.TYPE_NETWORK;
 
   // 视频参数
-  videoCodec: string = 'h265'; // 'h264', 'h265'
+  videoCodec: string = 'h265'; // 'h264', 'h265', 'av1', 'vp8', 'vp9'
   maxSize: number = 0;
   maxFps: number = 60;
   maxVideoBit: number = 4_000_000; // bps

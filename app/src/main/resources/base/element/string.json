@@ -1374,7 +1374,7 @@
     },
     {
       "name": "config_video_codec_desc",
-      "value": "Select video codec (H.264, H.265, AV1). H.265 usually provides better compression."
+      "value": "Select video codec (H.264, H.265, AV1, VP8, VP9). H.265 usually provides better compression."
     },
     {
       "name": "config_max_size_title",

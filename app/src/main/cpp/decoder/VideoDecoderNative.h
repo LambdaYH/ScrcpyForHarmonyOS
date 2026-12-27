@@ -29,7 +29,7 @@ public:
     VideoDecoderNative();
     ~VideoDecoderNative();
 
-    // codecType: "h264", "h265", "av1"
+    // codecType: "h264", "h265", "av1", "vp8", "vp9"
     // frameRate is the same max_fps value used to start scrcpy. A non-positive
     // value means that the server is using its default cadence; keep a safe
     // decoder default in that case.

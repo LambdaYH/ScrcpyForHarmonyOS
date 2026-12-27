@@ -201,7 +201,11 @@ int32_t VideoDecoderNative::Init(const char* codecType, const char* surfaceId, i
         // the coded-width hint avoids an immediate decoder-side format switch.
         configuredWidth = alignUp(width, 64);
     } else if (strcmp(codecType_.c_str(), "av1") == 0) {
-        mimeType = "video/av01";
+        mimeType = OH_AVCODEC_MIMETYPE_VIDEO_AV1;
+    } else if (strcmp(codecType_.c_str(), "vp8") == 0) {
+        mimeType = OH_AVCODEC_MIMETYPE_VIDEO_VP8;
+    } else if (strcmp(codecType_.c_str(), "vp9") == 0) {
+        mimeType = OH_AVCODEC_MIMETYPE_VIDEO_VP9;
     }
     decoder_ = OH_VideoDecoder_CreateByMime(mimeType);
     if (decoder_ == nullptr) {

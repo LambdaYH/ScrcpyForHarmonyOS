@@ -1322,7 +1322,7 @@
         },
         {
             "name": "config_video_codec_desc",
-            "value": "选择视频编码格式 (H.264, H.265, AV1)。H.265 通常提供更好的压缩率。"
+            "value": "选择视频编码格式 (H.264, H.265, AV1, VP8, VP9)。H.265 通常提供更好的压缩率。"
         },
         {
             "name": "config_max_size_title",

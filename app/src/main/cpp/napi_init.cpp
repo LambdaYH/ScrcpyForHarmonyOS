@@ -4,6 +4,7 @@
 #include "adb/core/Adb.h"
 #include "adb/pairing/AdbPair.h"
 #include "concurrentqueue/concurrentqueue.h"
+#include "multimedia/player_framework/native_avcapability.h"
 
 
 #include <hilog/log.h>
@@ -144,6 +145,45 @@ static napi_value CreateVideoDecoder(napi_env env, napi_callback_info info) {
 
     napi_value result;
     napi_create_int64(env, decoderId, &result);
+    return result;
+}
+
+static const char* GetVideoDecoderMimeType(const std::string& codecType) {
+    if (codecType == "h264") {
+        return OH_AVCODEC_MIMETYPE_VIDEO_AVC;
+    }
+    if (codecType == "h265") {
+        return OH_AVCODEC_MIMETYPE_VIDEO_HEVC;
+    }
+    if (codecType == "av1") {
+        return OH_AVCODEC_MIMETYPE_VIDEO_AV1;
+    }
+    if (codecType == "vp8") {
+        return OH_AVCODEC_MIMETYPE_VIDEO_VP8;
+    }
+    if (codecType == "vp9") {
+        return OH_AVCODEC_MIMETYPE_VIDEO_VP9;
+    }
+    return nullptr;
+}
+
+static napi_value IsVideoDecoderSupported(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+    char codecType[32] = {};
+    size_t codecTypeLen = 0;
+    if (argc < 1 || napi_get_value_string_utf8(env, args[0], codecType, sizeof(codecType), &codecTypeLen) != napi_ok) {
+        napi_value result;
+        napi_get_boolean(env, false, &result);
+        return result;
+    }
+
+    const char* mimeType = GetVideoDecoderMimeType(codecType);
+    const bool supported = mimeType != nullptr && OH_AVCodec_GetCapability(mimeType, false) != nullptr;
+    napi_value result;
+    napi_get_boolean(env, supported, &result);
     return result;
 }
 
@@ -3201,6 +3241,7 @@ static napi_value Init(napi_env env, napi_value exports) {
     napi_property_descriptor desc[] = {
         // 视频API
         {"createVideoDecoder", nullptr, CreateVideoDecoder, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"isVideoDecoderSupported", nullptr, IsVideoDecoderSupported, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"initVideoDecoder", nullptr, InitVideoDecoder, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"startVideoDecoder", nullptr, StartVideoDecoder, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"pushVideoData", nullptr, PushVideoData, nullptr, nullptr, nullptr, napi_default, nullptr},

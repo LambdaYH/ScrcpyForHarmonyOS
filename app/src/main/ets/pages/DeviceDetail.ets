@@ -27,7 +27,10 @@ export struct DeviceDetail {
   // 视频编码选项
   private videoCodecOptions: SelectOption[] = [
     { value: 'h264' },
-    { value: 'h265' }
+    { value: 'h265' },
+    { value: 'av1' },
+    { value: 'vp8' },
+    { value: 'vp9' }
   ];
 
   // 旋转角度选项

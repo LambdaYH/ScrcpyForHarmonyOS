@@ -24,6 +24,17 @@ double elapsedMs(const std::chrono::steady_clock::time_point& start,
                  const std::chrono::steady_clock::time_point& end) {
     return std::chrono::duration<double, std::milli>(end - start).count();
 }
+
+std::string codecNameFromId(uint32_t codecId) {
+    switch (codecId) {
+        case 0x68323634U: return "h264";
+        case 0x68323635U: return "h265";
+        case 0x00617631U: return "av1";
+        case 0x00767038U: return "vp8";
+        case 0x00767039U: return "vp9";
+        default: return "";
+    }
+}
 }
 
 void ScrcpyStreamManager::videoThreadFunc() {
@@ -50,18 +61,28 @@ void ScrcpyStreamManager::videoThreadFunc() {
         std::string deviceName(reinterpret_cast<char*>(deviceNameData.data()), 64);
         deviceName = deviceName.c_str();
 
-        auto codecMeta = readBytes(12, VIDEO_HANDSHAKE_TIMEOUT_MS);
-        int32_t codecId = readInt32BEValue(codecMeta.data());
-        int32_t width = readInt32BEValue(codecMeta.data() + 4);
-        int32_t height = readInt32BEValue(codecMeta.data() + 8);
+        auto codecData = readBytes(4, VIDEO_HANDSHAKE_TIMEOUT_MS);
+        const uint32_t codecId = static_cast<uint32_t>(readInt32BEValue(codecData.data()));
+
+        uint8_t sessionHeader[8];
+        uint8_t sessionWidthBuf[4];
+        ScrcpyPacketMeta initialSession = readScrcpyVideoPacketMeta(
+            readToBuffer, sessionHeader, sessionWidthBuf, 20 * 1024 * 1024, "VideoThread");
+        if (!initialSession.isSession) {
+            throw std::runtime_error("VideoThread missing initial session metadata");
+        }
+
+        int32_t width = initialSession.sessionWidth;
+        int32_t height = initialSession.sessionHeight;
         videoWidth_.store(width);
         videoHeight_.store(height);
 
-        std::string codecType = "h264";
-        if (codecId == 1 || codecId == 1748121141) codecType = "h265";
-        if (codecId == 2 || codecId == 1635135537) codecType = "av1";
+        std::string codecType = codecNameFromId(codecId);
+        if (codecType.empty()) {
+            throw std::runtime_error("VideoThread unsupported codec id: " + std::to_string(codecId));
+        }
         OH_LOG_INFO(LOG_APP, "[VideoThread] Config codecId=%{public}d codec=%{public}s width=%{public}d height=%{public}d",
-                    codecId, codecType.c_str(), width, height);
+                    static_cast<int32_t>(codecId), codecType.c_str(), width, height);
 
         {
             std::ostringstream oss;
@@ -144,8 +165,21 @@ void ScrcpyStreamManager::videoThreadFunc() {
         };
 
         while (running_.load()) {
-            ScrcpyPacketMeta meta = readScrcpyPacketMeta(readToBuffer, ptsBuf, sizeBuf, 20 * 1024 * 1024,
-                                                         "VideoThread");
+            ScrcpyPacketMeta meta = readScrcpyVideoPacketMeta(readToBuffer, ptsBuf, sizeBuf,
+                                                              20 * 1024 * 1024, "VideoThread");
+            if (meta.isSession) {
+                videoWidth_.store(meta.sessionWidth);
+                videoHeight_.store(meta.sessionHeight);
+                std::ostringstream oss;
+                oss << "{\"codecId\":" << codecId
+                    << ",\"width\":" << meta.sessionWidth
+                    << ",\"height\":" << meta.sessionHeight
+                    << ",\"codecType\":\"" << codecType << "\""
+                    << ",\"clientResized\":" << (meta.clientResized ? "true" : "false")
+                    << ",\"deviceName\":\"" << deviceName << "\"}";
+                emitEvent("video_size_changed", oss.str());
+                continue;
+            }
             EncodedVideoPacket* packet = readScrcpyPacketPayload<EncodedVideoPacket>(
                 readToBuffer, acquireVideoPacket, meta,
                 "VideoThread", "frame");

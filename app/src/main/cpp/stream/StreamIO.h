@@ -30,11 +30,15 @@ public:
 };
 
 struct ScrcpyPacketMeta {
+    bool isSession = false;
+    bool clientResized = false;
     bool isConfig = false;
     bool isKeyFrame = false;
     int64_t pts = 0;
     uint32_t submitFlags = 0;
     int32_t frameSize = 0;
+    int32_t sessionWidth = 0;
+    int32_t sessionHeight = 0;
 };
 
 int32_t readInt32BEValue(const uint8_t* data);
@@ -44,6 +48,33 @@ std::unique_ptr<IByteSink> createByteSink(Adb* adb, AdbChannel* channel, AdbStre
 void applyPacketMeta(EncodedVideoPacket* packet, const ScrcpyPacketMeta& meta);
 void applyPacketMeta(EncodedAudioPacket* packet, const ScrcpyPacketMeta& meta);
 
+namespace scrcpy_protocol {
+constexpr uint64_t PACKET_FLAG_SESSION = UINT64_C(1) << 63;
+constexpr uint64_t PACKET_FLAG_CONFIG = UINT64_C(1) << 62;
+constexpr uint64_t PACKET_FLAG_KEY_FRAME = UINT64_C(1) << 61;
+constexpr uint64_t PACKET_PTS_MASK = PACKET_FLAG_KEY_FRAME - 1;
+}
+
+inline ScrcpyPacketMeta decodeScrcpyMediaPacketMeta(uint64_t ptsRaw, uint32_t frameSize,
+                                                    int32_t maxFrameSize,
+                                                    const char* threadTag) {
+    if (frameSize == 0 || frameSize > static_cast<uint32_t>(maxFrameSize)) {
+        throw std::runtime_error(std::string(threadTag) + " invalid frame size");
+    }
+
+    constexpr uint32_t packetFlagConfig = AVCODEC_BUFFER_FLAGS_CODEC_DATA;
+    constexpr uint32_t packetFlagKeyFrame = AVCODEC_BUFFER_FLAGS_SYNC_FRAME;
+
+    ScrcpyPacketMeta meta;
+    meta.isConfig = (ptsRaw & scrcpy_protocol::PACKET_FLAG_CONFIG) != 0;
+    meta.isKeyFrame = (ptsRaw & scrcpy_protocol::PACKET_FLAG_KEY_FRAME) != 0;
+    meta.pts = static_cast<int64_t>(ptsRaw & scrcpy_protocol::PACKET_PTS_MASK);
+    meta.submitFlags = (meta.isConfig ? packetFlagConfig : 0) |
+                       (meta.isKeyFrame ? packetFlagKeyFrame : 0);
+    meta.frameSize = static_cast<int32_t>(frameSize);
+    return meta;
+}
+
 template <typename ReadFn>
 ScrcpyPacketMeta readScrcpyPacketMeta(ReadFn&& readToBuffer,
                                       uint8_t* ptsBuf,
@@ -51,28 +82,43 @@ ScrcpyPacketMeta readScrcpyPacketMeta(ReadFn&& readToBuffer,
                                       int32_t maxFrameSize,
                                       const char* threadTag) {
     readToBuffer(ptsBuf, 8);
-    int64_t ptsRaw = readInt64BEValue(ptsBuf);
+    uint64_t ptsRaw = static_cast<uint64_t>(readInt64BEValue(ptsBuf));
 
     readToBuffer(sizeBuf, 4);
-    int32_t frameSize = readInt32BEValue(sizeBuf);
-    if (frameSize <= 0 || frameSize > maxFrameSize) {
-        throw std::runtime_error(std::string(threadTag) + " invalid frame size");
+    const uint32_t frameSize = static_cast<uint32_t>(readInt32BEValue(sizeBuf));
+    return decodeScrcpyMediaPacketMeta(ptsRaw, frameSize, maxFrameSize, threadTag);
+}
+
+template <typename ReadFn>
+ScrcpyPacketMeta readScrcpyVideoPacketMeta(ReadFn&& readToBuffer,
+                                           uint8_t* ptsBuf,
+                                           uint8_t* sizeBuf,
+                                           int32_t maxFrameSize,
+                                           const char* threadTag) {
+    readToBuffer(ptsBuf, 8);
+    const uint64_t ptsRaw = static_cast<uint64_t>(readInt64BEValue(ptsBuf));
+
+    if ((ptsRaw & scrcpy_protocol::PACKET_FLAG_SESSION) != 0) {
+        // A session packet has no payload. Its 12-byte body contains a 32-bit
+        // width and height after the 64-bit session flag field.
+        readToBuffer(sizeBuf, 4);
+        uint8_t heightBuf[4];
+        readToBuffer(heightBuf, 4);
+
+        ScrcpyPacketMeta meta;
+        meta.isSession = true;
+        meta.clientResized = (static_cast<uint32_t>(readInt32BEValue(ptsBuf + 4)) & 1U) != 0;
+        meta.sessionWidth = readInt32BEValue(sizeBuf);
+        meta.sessionHeight = readInt32BEValue(heightBuf);
+        if (meta.sessionWidth <= 0 || meta.sessionHeight <= 0) {
+            throw std::runtime_error(std::string(threadTag) + " invalid video session size");
+        }
+        return meta;
     }
 
-    constexpr uint32_t packetFlagConfig = AVCODEC_BUFFER_FLAGS_CODEC_DATA;
-    constexpr uint32_t packetFlagKeyFrame = AVCODEC_BUFFER_FLAGS_SYNC_FRAME;
-    constexpr int64_t scrcpyPacketFlagConfig = 1LL << 63;
-    constexpr int64_t scrcpyPacketFlagKeyFrame = 1LL << 62;
-    constexpr int64_t scrcpyPacketPtsMask = scrcpyPacketFlagKeyFrame - 1;
-
-    ScrcpyPacketMeta meta;
-    meta.isConfig = (ptsRaw & scrcpyPacketFlagConfig) != 0;
-    meta.isKeyFrame = (ptsRaw & scrcpyPacketFlagKeyFrame) != 0;
-    meta.pts = ptsRaw & scrcpyPacketPtsMask;
-    meta.submitFlags = (meta.isConfig ? packetFlagConfig : 0) |
-                       (meta.isKeyFrame ? packetFlagKeyFrame : 0);
-    meta.frameSize = frameSize;
-    return meta;
+    readToBuffer(sizeBuf, 4);
+    const uint32_t frameSize = static_cast<uint32_t>(readInt32BEValue(sizeBuf));
+    return decodeScrcpyMediaPacketMeta(ptsRaw, frameSize, maxFrameSize, threadTag);
 }
 
 template <typename PacketT, typename ReadFn, typename AcquireFn>

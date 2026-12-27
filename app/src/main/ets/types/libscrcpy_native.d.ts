@@ -48,6 +48,7 @@ declare module 'libscrcpy_native.so' {
 
     // Video decoder
     export function createVideoDecoder(): number;
+    export function isVideoDecoderSupported(codecType: string): boolean;
     export function initVideoDecoder(id: number, codecType: string, surfaceId: string, width: number, height: number): number;
     export function startVideoDecoder(id: number): number;
     export function pushVideoData(id: number, data: ArrayBuffer, pts: number, flags?: number): number;
