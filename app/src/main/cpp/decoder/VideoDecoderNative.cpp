@@ -31,79 +31,36 @@ struct DecoderContext {
     VideoDecoderNative* decoder = nullptr;
     moodycamel::BlockingConcurrentQueue<VideoInputBufferInfo> inputQueue;
     moodycamel::BlockingConcurrentQueue<VideoOutputBufferInfo> outputQueue;
-    // std::mutex queueMutex; // Removed
-    // std::condition_variable queueCv; // Removed
-    bool isDecFirstFrame = true;
-    int32_t outputWidth = 0;
-    int32_t outputHeight = 0;
 };
 
 VideoDecoderNative::VideoDecoderNative()
     : decoder_(nullptr), window_(nullptr), isStarted_(false),
-      width_(0), height_(0), codecType_("h264"), context_(nullptr) {
+      codecType_("h264"), context_(nullptr) {
 }
 
 VideoDecoderNative::~VideoDecoderNative() {
     Release();
 }
 
-void VideoDecoderNative::SetSizeChangeCallback(VideoSizeChangeCallback callback) {
-    sizeChangeCallback_ = callback;
-}
-
-void VideoDecoderNative::OnError(OH_AVCodec* codec, int32_t errorCode, void* userData) {
+void VideoDecoderNative::OnError(OH_AVCodec*, int32_t errorCode, void*) {
     OH_LOG_ERROR(LOG_APP, "[Native] Decoder error: %{public}d", errorCode);
 }
 
-void VideoDecoderNative::OnStreamChanged(OH_AVCodec* codec, OH_AVFormat* format, void* userData) {
-    if (format == nullptr) {
-        OH_LOG_WARN(LOG_APP, "[Native] Stream format changed but format is null");
-        return;
-    }
-    int32_t width = 0;
-    int32_t height = 0;
-    OH_AVFormat_GetIntValue(format, OH_MD_KEY_WIDTH, &width);
-    OH_AVFormat_GetIntValue(format, OH_MD_KEY_HEIGHT, &height);
-    
-    // Also try video specific keys if generic ones fail or different
-    int32_t videoWidth = 0;
-    int32_t videoHeight = 0;
-    OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_PIC_WIDTH, &videoWidth);
-    OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_PIC_HEIGHT, &videoHeight);
-
-    DecoderContext* ctx = static_cast<DecoderContext*>(userData);
-    if (ctx != nullptr && ctx->decoder != nullptr && ctx->decoder->sizeChangeCallback_) {
-        // Use video dimensions if available, otherwise fallback to container dimensions
-        int32_t finalW = (videoWidth > 0) ? videoWidth : width;
-        int32_t finalH = (videoHeight > 0) ? videoHeight : height;
-        if (finalW > 0 && finalH > 0 && (finalW != ctx->decoder->width_ || finalH != ctx->decoder->height_)) {
-            ctx->decoder->width_ = finalW;
-            ctx->decoder->height_ = finalH;
-            ctx->decoder->sizeChangeCallback_(finalW, finalH);
-        }
-    }
+void VideoDecoderNative::OnStreamChanged(OH_AVCodec*, OH_AVFormat*, void*) {
+    // Surface mode handles output format changes. scrcpy session metadata
+    // supplies the visible dimensions independently of decoder alignment.
 }
 
-void VideoDecoderNative::OnNeedInputBuffer(OH_AVCodec* codec, uint32_t index, OH_AVBuffer* buffer, void* userData) {
-    DecoderContext* ctx = static_cast<DecoderContext*>(userData);
+void VideoDecoderNative::OnNeedInputBuffer(OH_AVCodec*, uint32_t index, OH_AVBuffer* buffer, void* userData) {
+    auto* ctx = static_cast<DecoderContext*>(userData);
     if (ctx == nullptr || buffer == nullptr) return;
 
     ctx->inputQueue.enqueue({index, buffer});
 }
 
 void VideoDecoderNative::OnNewOutputBuffer(OH_AVCodec* codec, uint32_t index, OH_AVBuffer* buffer, void* userData) {
-    DecoderContext* ctx = static_cast<DecoderContext*>(userData);
+    auto* ctx = static_cast<DecoderContext*>(userData);
     if (ctx == nullptr) return;
-
-    if (ctx->isDecFirstFrame) {
-        OH_AVFormat* format = OH_VideoDecoder_GetOutputDescription(codec);
-        if (format != nullptr) {
-            OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_PIC_WIDTH, &ctx->outputWidth);
-            OH_AVFormat_GetIntValue(format, OH_MD_KEY_VIDEO_PIC_HEIGHT, &ctx->outputHeight);
-            OH_AVFormat_Destroy(format);
-        }
-        ctx->isDecFirstFrame = false;
-    }
 
     OH_AVCodecBufferAttr attr;
     if (OH_AVBuffer_GetBufferAttr(buffer, &attr) != AV_ERR_OK) {
@@ -186,8 +143,6 @@ void VideoDecoderNative::RenderOutputLoop() {
 
 int32_t VideoDecoderNative::Init(const char* codecType, const char* surfaceId, int32_t width, int32_t height,
                                  int32_t frameRate) {
-    width_ = width;
-    height_ = height;
     frameRate_ = frameRate > 0 ? frameRate : 60;
     codecType_ = codecType ? codecType : "h264";
 
@@ -207,10 +162,6 @@ int32_t VideoDecoderNative::Init(const char* codecType, const char* surfaceId, i
     } else if (strcmp(codecType_.c_str(), "vp9") == 0) {
         mimeType = OH_AVCODEC_MIMETYPE_VIDEO_VP9;
     }
-    OH_LOG_INFO(LOG_APP,
-                "[Native] Init decoder codec=%{public}s mime=%{public}s size=%{public}dx%{public}d configured=%{public}dx%{public}d surface=%{public}s",
-                codecType_.c_str(), mimeType, width, height, configuredWidth, configuredHeight,
-                surfaceId ? surfaceId : "<null>");
     decoder_ = OH_VideoDecoder_CreateByMime(mimeType);
     if (decoder_ == nullptr) {
         OH_LOG_ERROR(LOG_APP, "[Native] Create decoder failed codec=%{public}s mime=%{public}s",
@@ -278,8 +229,7 @@ int32_t VideoDecoderNative::Init(const char* codecType, const char* surfaceId, i
     }
     int32_t windowRet = OH_NativeWindow_CreateNativeWindowFromSurfaceId(surfaceIdNum, &window_);
     if (windowRet != 0 || window_ == nullptr) {
-        OH_LOG_ERROR(LOG_APP, "[Native] Create NativeWindow failed ret=%{public}d surfaceId=%{public}s",
-                     windowRet, surfaceId);
+        OH_LOG_ERROR(LOG_APP, "[Native] Create NativeWindow failed ret=%{public}d", windowRet);
         Release();
         return -1;
     }
@@ -408,7 +358,7 @@ int32_t VideoDecoderNative::GetInputBuffer(uint32_t* outIndex, uint8_t** outData
 int32_t VideoDecoderNative::SubmitInputBuffer(uint32_t index, void* handle, int64_t pts, int32_t size, uint32_t flags) {
     if (!isStarted_ || decoder_ == nullptr) return -1;
     
-    OH_AVBuffer* buffer = static_cast<OH_AVBuffer*>(handle);
+    auto* buffer = static_cast<OH_AVBuffer*>(handle);
     
     OH_AVCodecBufferAttr attr;
     attr.pts = pts;

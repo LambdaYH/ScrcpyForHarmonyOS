@@ -531,10 +531,8 @@ static AdbMessage readMessageFromChannel(AdbChannel* channel, int timeoutMs = -1
 int Adb::connect(AdbKeyPair& keyPair, AuthCallback onWaitAuth) {
     clearLastConnectError();
     // 发送CONNECT消息
-    OH_LOG_INFO(LOG_APP, "ADB: Sending CONNECT message...");
     auto connectMsg = AdbProtocol::generateConnect();
     channel_->write(connectMsg.data(), connectMsg.size());
-    OH_LOG_INFO(LOG_APP, "ADB: CONNECT sent, waiting for response (timeout 10s)...");
 
     AdbMessage message;
     try {
@@ -546,8 +544,6 @@ int Adb::connect(AdbKeyPair& keyPair, AuthCallback onWaitAuth) {
         return -4; // Connect Timeout/Error
     }
 
-    OH_LOG_INFO(LOG_APP, "ADB: Received response cmd=0x%{public}x arg0=%{public}u arg1=%{public}u payloadLen=%{public}u",
-                message.command, message.arg0, message.arg1, message.payloadLength);
     int authResult = 0; // 0=已授权/无需授权, 1=需要用户确认, -1=失败
 
     if (message.command == AdbProtocol::CMD_STLS) {
@@ -608,22 +604,15 @@ int Adb::connect(AdbKeyPair& keyPair, AuthCallback onWaitAuth) {
     }
 
     if (message.command == AdbProtocol::CMD_AUTH) {
-        OH_LOG_INFO(LOG_APP, "ADB: Got AUTH challenge, signing payload...");
         // 发送签名
         auto signature = keyPair.signPayload(message.payload.data(), message.payload.size());
-        OH_LOG_INFO(LOG_APP, "ADB: Signature generated, size=%{public}zu, sending AUTH_SIGNATURE...", signature.size());
         auto authMsg = AdbProtocol::generateAuth(AdbProtocol::AUTH_TYPE_SIGNATURE,
                                                   signature.data(), signature.size());
         channel_->write(authMsg.data(), authMsg.size());
 
-        OH_LOG_INFO(LOG_APP, "ADB: AUTH_SIGNATURE sent, waiting for response (timeout 5s)...");
-        
         bool authFailedOrTimeout = false;
         try {
             message = readMessageFromChannel(channel_, 5000);
-            OH_LOG_INFO(LOG_APP, "ADB: Received response cmd=0x%{public}x arg0=%{public}u arg1=%{public}u payloadLen=%{public}u",
-                        message.command, message.arg0, message.arg1, message.payloadLength);
-            
             if (message.command == AdbProtocol::CMD_AUTH) {
                 authFailedOrTimeout = true;
             }
@@ -634,8 +623,6 @@ int Adb::connect(AdbKeyPair& keyPair, AuthCallback onWaitAuth) {
 
         if (authFailedOrTimeout) {
             // 需要发送公钥
-            OH_LOG_INFO(LOG_APP, "ADB: Still AUTH or Timeout, sending public key, size: %{public}zu",
-                         keyPair.getPublicKeyBytes().size());
 
             authResult = 1; // 需要用户在设备上确认授权
 
@@ -646,7 +633,6 @@ int Adb::connect(AdbKeyPair& keyPair, AuthCallback onWaitAuth) {
             OH_LOG_INFO(LOG_APP, "ADB: Public key sent, waiting for CNXN...");
             
             if (onWaitAuth) {
-                OH_LOG_INFO(LOG_APP, "ADB: Invoking onWaitAuth callback");
                 onWaitAuth();
             }
 
@@ -925,7 +911,7 @@ int32_t Adb::open(const std::string& destination, bool canMultipleSend, bool all
     writeToChannel(std::move(openMsg));
     const bool isShellCommand = destination.rfind("shell:", 0) == 0 ||
         destination.rfind("shell,v2,raw:", 0) == 0;
-    OH_LOG_INFO(LOG_APP, "[ADB] OPEN sent: localId=%{public}d dest=%{public}s kind=%{public}s",
+    OH_LOG_DEBUG(LOG_APP, "[ADB] OPEN sent: localId=%{public}d dest=%{public}s kind=%{public}s",
                 localId, isShellCommand ? "<shell command redacted>" : destination.c_str(),
                 normalizeStreamKind(streamKind).c_str());
 
@@ -1013,7 +999,7 @@ std::string Adb::runServiceCommand(const std::string& destination) {
 
     auto data = streamReadAllBeforeClose(streamId);
     std::string reply(data.begin(), data.end());
-    OH_LOG_INFO(LOG_APP, "[ADB] Service reply: dest=%{public}s reply=%{public}s",
+    OH_LOG_DEBUG(LOG_APP, "[ADB] Service reply: dest=%{public}s reply=%{public}s",
                 destination.c_str(), reply.c_str());
     return reply;
 }

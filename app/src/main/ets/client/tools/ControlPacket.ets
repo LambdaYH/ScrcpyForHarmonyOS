@@ -57,6 +57,19 @@ export class Action {
 // Scrcpy控制包工具类 - 匹配 ControlMessageReader.java 格式
 // 注意：Scrcpy 使用大端序(big-endian)
 export class ControlPacket {
+  private static utf8(text: string, maxBytes: number): Uint8Array {
+    const bytes = buffer.from(text, 'utf-8');
+    const data = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length);
+    if (data.length <= maxBytes) {
+      return data;
+    }
+    // Keep the last Unicode code point intact when the protocol limit is reached.
+    let end = maxBytes;
+    while (end > 0 && (data[end] & 0xC0) === 0x80) {
+      end--;
+    }
+    return data.subarray(0, end);
+  }
   
   // ============ TYPE_INJECT_KEYCODE (0) ============
   // 格式: type(1) + action(1) + keycode(4) + repeat(4) + metaState(4) = 14 bytes
@@ -82,15 +95,15 @@ export class ControlPacket {
   // ============ TYPE_INJECT_TEXT (1) ============
   // 格式: type(1) + length(4) + text(N) = 5+N bytes
   static createInjectText(text: string): ArrayBuffer {
-    const textBytes = buffer.from(text, 'utf-8');
-    const textLen = textBytes.buffer.byteLength;
+    const textBytes = ControlPacket.utf8(text, 300);
+    const textLen = textBytes.length;
     const buf = new ArrayBuffer(5 + textLen);
     const view = new DataView(buf);
     view.setUint8(0, ControlMessageType.TYPE_INJECT_TEXT);
     view.setInt32(1, textLen, false);  // big-endian
     
     const result = new Uint8Array(buf);
-    result.set(new Uint8Array(textBytes.buffer), 5);
+    result.set(textBytes, 5);
     return buf;
   }
 
@@ -119,7 +132,7 @@ export class ControlPacket {
     view.setUint16(20, screenHeight, false);// big-endian
     
     // pressure: u16 fixed-point (0-65535 maps to 0.0-1.0)
-    const pressureU16 = Math.round(Math.min(1.0, Math.max(0, pressure)) * 0xFFFF);
+    const pressureU16 = Math.min(0xFFFF, Math.trunc(Math.max(0, pressure) * 65536));
     view.setUint16(22, pressureU16, false);
     
     view.setInt32(24, actionButton, false); // big-endian
@@ -149,8 +162,8 @@ export class ControlPacket {
     view.setUint16(11, screenHeight, false);// big-endian
     
     // hScroll/vScroll: i16 fixed-point, range [-16, 16] mapped to [-32768, 32767]
-    const hScrollI16 = Math.round((hScroll / 16) * 32767);
-    const vScrollI16 = Math.round((vScroll / 16) * 32767);
+    const hScrollI16 = Math.min(32767, Math.max(-32768, Math.trunc(hScroll * 2048)));
+    const vScrollI16 = Math.min(32767, Math.max(-32768, Math.trunc(vScroll * 2048)));
     view.setInt16(13, hScrollI16, false);
     view.setInt16(15, vScrollI16, false);
     
@@ -182,8 +195,8 @@ export class ControlPacket {
   // ============ TYPE_SET_CLIPBOARD (9) ============
   // 格式: type(1) + sequence(8) + paste(1) + length(4) + text(N) = 14+N bytes
   static createSetClipboard(text: string, sequence: bigint = 0n, paste: boolean = false): ArrayBuffer {
-    const textBytes = buffer.from(text, 'utf-8');
-    const textLen = textBytes.buffer.byteLength;
+    const textBytes = ControlPacket.utf8(text, (1 << 18) - 14);
+    const textLen = textBytes.length;
     const buf = new ArrayBuffer(14 + textLen);
     const view = new DataView(buf);
     
@@ -193,7 +206,7 @@ export class ControlPacket {
     view.setInt32(10, textLen, false);     // big-endian
     
     const result = new Uint8Array(buf);
-    result.set(new Uint8Array(textBytes.buffer), 14);
+    result.set(textBytes, 14);
     return buf;
   }
 
@@ -225,10 +238,12 @@ export class ControlPacket {
     name: string,
     reportDesc: Uint8Array
   ): ArrayBuffer {
-    const nameBytes = buffer.from(name, 'utf-8');
-    const nameData = new Uint8Array(nameBytes.buffer);
-    const nameLen = Math.min(nameData.byteLength, 127);
+    const nameData = ControlPacket.utf8(name, 127);
+    const nameLen = nameData.length;
     const reportDescLen = reportDesc.byteLength;
+    if (reportDescLen > 0xFFFF) {
+      throw new RangeError('UHID descriptor exceeds 65535 bytes');
+    }
     const buf = new ArrayBuffer(10 + nameLen + reportDescLen);
     const view = new DataView(buf);
     const result = new Uint8Array(buf);
@@ -238,7 +253,7 @@ export class ControlPacket {
     view.setUint16(3, vendorId, false);
     view.setUint16(5, productId, false);
     view.setUint8(7, nameLen);
-    result.set(nameData.slice(0, nameLen), 8);
+    result.set(nameData, 8);
     const reportLenOffset = 8 + nameLen;
     view.setUint16(reportLenOffset, reportDescLen, false);
     result.set(reportDesc, reportLenOffset + 2);
@@ -248,6 +263,9 @@ export class ControlPacket {
   // ============ TYPE_UHID_INPUT (13) ============
   // 格式: type(1) + id(2) + dataLen(2) + data(N)
   static createUhidInput(id: number, data: Uint8Array): ArrayBuffer {
+    if (data.byteLength > 0xFFFF) {
+      throw new RangeError('UHID input exceeds 65535 bytes');
+    }
     const buf = new ArrayBuffer(5 + data.byteLength);
     const view = new DataView(buf);
     const result = new Uint8Array(buf);

@@ -126,7 +126,7 @@ export class ClientStream {
       LoggerClientStream.info('[ClientStream] Native ADB connected');
 
       // 3. 推送服务端
-      const serverPath = `/data/local/tmp/scrcpy-server-${ServerManager.getVersion()}`;
+      const serverPath = ServerManager.SERVER_PATH;
       if (serverJarData && serverJarData.byteLength > 0) {
           LoggerClientStream.info(`[ClientStream] Pushing server to ${serverPath}...`);
           await libscrcpy.adbPushFile(this.adbId, serverJarData, serverPath);
@@ -159,7 +159,7 @@ export class ClientStream {
   }
 
   async startServer(args: string): Promise<void> {
-    const serverPath = `/data/local/tmp/scrcpy-server-${ServerManager.getVersion()}`;
+    const serverPath = ServerManager.SERVER_PATH;
     const cmd = `CLASSPATH=${serverPath} app_process / com.genymobile.scrcpy.Server ${ServerManager.getVersion()} ${args} 2>&1`;
 
     this.stopServer();
@@ -171,7 +171,8 @@ export class ClientStream {
     const shellStreamId = this.shellStreamId;
 
     const cmdBytes = buffer.from(cmd + '\n', 'utf-8');
-    await libscrcpy.adbStreamWrite(this.adbId, shellStreamId, cmdBytes.buffer);
+    await libscrcpy.adbStreamWrite(this.adbId, shellStreamId,
+      cmdBytes.buffer.slice(cmdBytes.byteOffset, cmdBytes.byteOffset + cmdBytes.length));
 
     this.readShellOutputAsync(shellStreamId);
   }
@@ -204,11 +205,6 @@ export class ClientStream {
 
   async execShell(cmd: string, sensitive: boolean = false): Promise<libscrcpy.AdbShellCommandResult> {
     this.ensureAdbReady();
-    if (sensitive) {
-      LoggerClientStream.info('[ClientStream] Exec sensitive shell command');
-    } else {
-      LoggerClientStream.info(`[ClientStream] Exec shell: ${cmd}`);
-    }
     return await libscrcpy.adbExecShell(this.adbId, cmd, !sensitive);
   }
 
@@ -235,27 +231,46 @@ export class ClientStream {
     return await libscrcpy.adbInstallPackageFromFd(this.adbId, fd, fileSize, remoteName, installArgs, onProgress);
   }
 
+  private logServerLine(line: string): void {
+    if (line.startsWith('[server] ERROR:')) {
+      LoggerClientStream.error(line);
+    } else if (line.startsWith('[server] WARN:')) {
+      LoggerClientStream.warn(line);
+    } else if (line.startsWith('[server] ') &&
+      (this.device.logLevel === 'debug' || this.device.logLevel === 'verbose')) {
+      LoggerClientStream.debug(line);
+    }
+  }
+
   // 异步读取Shell输出
   private async readShellOutputAsync(shellStreamId: number) {
     try {
-        const decoder = util.TextDecoder.create('utf-8');
-        while (!this.isClosing && this.adbId >= 0) {
-            const isClosed: boolean = libscrcpy.adbIsStreamClosed(this.adbId, shellStreamId);
-            if (isClosed) {
-                LoggerClientStream.info('[ClientStream] Shell stream closed by remote');
-                break;
-            }
-            
-            const data: ArrayBuffer = libscrcpy.adbStreamRead(this.adbId, shellStreamId, 1024);
-            if (data.byteLength > 0) {
-                const text = decoder.decodeToString(new Uint8Array(data));
-                LoggerClientStream.info('[ServerOutput] ' + text.trim());
-            } else {
-                await new Promise<void>(resolve => setTimeout(resolve, 100));
-            }
+      const decoder = util.TextDecoder.create('utf-8');
+      let pending = '';
+      while (!this.isClosing && this.adbId >= 0 && this.shellStreamId === shellStreamId) {
+        if (libscrcpy.adbIsStreamClosed(this.adbId, shellStreamId)) {
+          break;
         }
+        const data: ArrayBuffer = libscrcpy.adbStreamRead(this.adbId, shellStreamId, 1024);
+        if (data.byteLength === 0) {
+          await new Promise<void>(resolve => setTimeout(resolve, 100));
+          continue;
+        }
+        // The interactive shell echoes the launch command, often across multiple reads.
+        const lines = (pending + decoder.decodeToString(new Uint8Array(data), { stream: true })).split('\n');
+        pending = lines.pop() ?? '';
+        if (pending.length > 8192) {
+          pending = '';
+        }
+        for (const line of lines) {
+          this.logServerLine(line.trim());
+        }
+      }
+      this.logServerLine(pending.trim());
     } catch (e) {
+      if (!this.isClosing && this.shellStreamId === shellStreamId) {
         LoggerClientStream.error('[ClientStream] Read shell output failed', JSON.stringify(e));
+      }
     }
     // Do not close the whole ADB connection here.
     // Native stream threads may still be running and own the shutdown order.

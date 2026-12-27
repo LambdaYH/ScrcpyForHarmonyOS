@@ -2629,7 +2629,7 @@ void SendNativeTouchSample(int32_t pointerId, float localX, float localY, OH_Nat
 
     uint8_t action = ConvertNativeTouchAction(type);
     float pressure = NormalizePressure(action, force);
-    uint16_t pressureU16 = static_cast<uint16_t>(std::lround(std::min(std::max(pressure, 0.0f), 1.0f) * 65535.0f));
+    uint16_t pressureU16 = static_cast<uint16_t>(std::min(65535.0f, std::max(0.0f, pressure) * 65536.0f));
 
     std::array<uint8_t, 32> packet{};
     packet[0] = CONTROL_MSG_TYPE_TOUCH_EVENT;

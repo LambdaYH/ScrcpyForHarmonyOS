@@ -467,8 +467,6 @@ std::vector<uint8_t> AdbKeyPair::signPayload(const uint8_t* payload, size_t payl
 
     // 合并padding和payload - must be exactly 256 bytes for RSA2048
     size_t combinedLen = SIGNATURE_PADDING_LEN + payloadLen;
-    OH_LOG_INFO(LOG_APP, "AdbKeyPair: signPayload paddingLen=%{public}d payloadLen=%{public}zu combinedLen=%{public}zu",
-                SIGNATURE_PADDING_LEN, payloadLen, combinedLen);
     std::vector<uint8_t> combined(combinedLen);
     std::memcpy(combined.data(), SIGNATURE_PADDING, SIGNATURE_PADDING_LEN);
     std::memcpy(combined.data() + SIGNATURE_PADDING_LEN, payload, payloadLen);
@@ -500,7 +498,6 @@ std::vector<uint8_t> AdbKeyPair::signPayload(const uint8_t* payload, size_t payl
         return std::vector<uint8_t>(256, 0);
     }
 
-    OH_LOG_INFO(LOG_APP, "AdbKeyPair: signature OK, outputLen=%{public}zu", outputBlob.len);
     std::vector<uint8_t> result(outputBlob.data, outputBlob.data + outputBlob.len);
     OH_Crypto_FreeDataBlob(&outputBlob);
     return result;

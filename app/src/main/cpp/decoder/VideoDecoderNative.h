@@ -50,9 +50,6 @@ public:
     int32_t Release();
     bool HasAvailableBuffer() const;
 
-    using VideoSizeChangeCallback = std::function<void(int32_t width, int32_t height)>;
-    void SetSizeChangeCallback(VideoSizeChangeCallback callback);
-    VideoSizeChangeCallback sizeChangeCallback_;
     // Set before Start(); invoked once after successful Surface submission,
     // not when the compressed packet merely enters the decoder.
     void SetFirstFrameCallback(std::function<void()> callback) {
@@ -71,8 +68,6 @@ private:
     bool isStarted_;
     std::atomic<bool> renderRunning_ {false};
     std::thread renderThread_;
-    int32_t width_;
-    int32_t height_;
     int32_t frameRate_ = 60;
     std::function<void()> firstFrameCallback_;
     std::string codecType_;

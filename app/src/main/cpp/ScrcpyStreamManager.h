@@ -1,5 +1,5 @@
 // ScrcpyStreamManager - C++ 层流管理器
-// 接管 ADB 流的读取，使用独立线程解析 Scrcpy V2 协议并推送至解码器
+// 接管 ADB 流的读取，使用独立线程解析 scrcpy 协议并推送至解码器
 #ifndef SCRCPY_STREAM_MANAGER_H
 #define SCRCPY_STREAM_MANAGER_H
 

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstring>
 #include <hilog/log.h>
+#include <iomanip>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -24,17 +25,6 @@ double elapsedMs(const std::chrono::steady_clock::time_point& start,
                  const std::chrono::steady_clock::time_point& end) {
     return std::chrono::duration<double, std::milli>(end - start).count();
 }
-
-std::string codecNameFromId(uint32_t codecId) {
-    switch (codecId) {
-        case 0x68323634U: return "h264";
-        case 0x68323635U: return "h265";
-        case 0x00617631U: return "av1";
-        case 0x00767038U: return "vp8";
-        case 0x00767039U: return "vp9";
-        default: return "";
-    }
-}
 }
 
 void ScrcpyStreamManager::videoThreadFunc() {
@@ -48,51 +38,31 @@ void ScrcpyStreamManager::videoThreadFunc() {
             readExactToBuffer(source.get(), dest, size, timeoutMs);
         };
 
-        auto readBytes = [this, &source](size_t size, int32_t timeoutMs = -1) {
-            return readExact(source.get(), size, timeoutMs);
-        };
-
-        if (config_.sendDummyByte) {
-            auto dummy = readBytes(1, VIDEO_HANDSHAKE_TIMEOUT_MS);
-            (void)dummy;
-        }
-
-        auto deviceNameData = readBytes(64, VIDEO_HANDSHAKE_TIMEOUT_MS);
-        std::string deviceName(reinterpret_cast<char*>(deviceNameData.data()), 64);
-        deviceName = deviceName.c_str();
-
-        auto codecData = readBytes(4, VIDEO_HANDSHAKE_TIMEOUT_MS);
-        const uint32_t codecId = static_cast<uint32_t>(readInt32BEValue(codecData.data()));
-
-        uint8_t sessionHeader[8];
-        uint8_t sessionWidthBuf[4];
-        ScrcpyPacketMeta initialSession = readScrcpyVideoPacketMeta(
-            readToBuffer, sessionHeader, sessionWidthBuf, 20 * 1024 * 1024, "VideoThread");
-        if (!initialSession.isSession) {
-            throw std::runtime_error("VideoThread missing initial session metadata");
-        }
-
-        int32_t width = initialSession.sessionWidth;
-        int32_t height = initialSession.sessionHeight;
-        videoWidth_.store(width);
-        videoHeight_.store(height);
-
-        std::string codecType = codecNameFromId(codecId);
-        if (codecType.empty()) {
-            throw std::runtime_error("VideoThread unsupported codec id: " + std::to_string(codecId));
-        }
-        OH_LOG_INFO(LOG_APP, "[VideoThread] Config codecId=%{public}d codec=%{public}s width=%{public}d height=%{public}d",
-                    static_cast<int32_t>(codecId), codecType.c_str(), width, height);
-
-        {
+        auto handshake = scrcpy_protocol::readVideoHandshake(
+            [&readToBuffer](uint8_t* dest, size_t size) {
+                readToBuffer(dest, size, VIDEO_HANDSHAKE_TIMEOUT_MS);
+            }, config_.sendDummyByte);
+        const auto& codecType = handshake.codec;
+        // std::quoted escapes quotes and backslashes, but not JSON control characters.
+        std::replace_if(handshake.deviceName.begin(), handshake.deviceName.end(),
+                        [](unsigned char ch) { return ch < 0x20; }, ' ');
+        const int32_t width = handshake.session.sessionWidth;
+        const int32_t height = handshake.session.sessionHeight;
+        // Session dimensions are the server's coordinate space for touch input.
+        // Decoder output can still refer to queued frames of the previous session.
+        auto publishSession = [this, &handshake](const char* event, const scrcpy_protocol::PacketMeta& session) {
+            videoWidth_.store(session.sessionWidth);
+            videoHeight_.store(session.sessionHeight);
             std::ostringstream oss;
-            oss << "{\"codecId\":" << codecId
-                << ",\"width\":" << width
-                << ",\"height\":" << height
-                << ",\"codecType\":\"" << codecType << "\""
-                << ",\"deviceName\":\"" << deviceName << "\"}";
-            emitEvent("video_config", oss.str());
-        }
+            oss << "{\"codecId\":" << handshake.codecId
+                << ",\"width\":" << session.sessionWidth
+                << ",\"height\":" << session.sessionHeight
+                << ",\"codecType\":\"" << handshake.codec << "\""
+                << ",\"deviceName\":" << std::quoted(handshake.deviceName)
+                << ",\"clientResized\":" << (session.clientResized ? "true" : "false") << "}";
+            emitEvent(event, oss.str());
+        };
+        publishSession("video_config", handshake.session);
 
         videoDecoder_ = new VideoDecoderNative();
         videoDecoder_->SetFirstFrameCallback([this]() {
@@ -100,25 +70,13 @@ void ScrcpyStreamManager::videoThreadFunc() {
                 emitEvent("first_frame", "");
             }
         });
-        videoDecoder_->SetSizeChangeCallback([this, codecId, codecType, deviceName](int32_t w, int32_t h) {
-            this->videoWidth_.store(w);
-            this->videoHeight_.store(h);
-            std::ostringstream oss;
-            oss << "{\"codecId\":" << codecId
-                << ",\"width\":" << w
-                << ",\"height\":" << h
-                << ",\"codecType\":\"" << codecType << "\""
-                << ",\"deviceName\":\"" << deviceName << "\"}";
-            this->emitEvent("video_size_changed", oss.str());
-        });
 
         int32_t initRet = videoDecoder_->Init(codecType.c_str(), config_.surfaceId.c_str(), width, height,
                                               config_.videoFrameRate);
         if (initRet != 0) {
-            OH_LOG_ERROR(LOG_APP, "[VideoThread] Decoder init failed: %{public}d", initRet);
-            emitEvent("error", "Video decoder init failed: codec=" + codecType +
-                " size=" + std::to_string(width) + "x" + std::to_string(height) +
-                " ret=" + std::to_string(initRet));
+            OH_LOG_ERROR(LOG_APP, "[VideoThread] Init failed codec=%{public}s size=%{public}dx%{public}d ret=%{public}d",
+                         codecType.c_str(), width, height, initRet);
+            emitEvent("error", "Video decoder init failed");
             videoReaderDone_.store(true);
             videoPackets_.notifyAll();
             return;
@@ -135,8 +93,6 @@ void ScrcpyStreamManager::videoThreadFunc() {
 
         videoDecodeThread_ = std::thread(&ScrcpyStreamManager::videoDecodeThreadFunc, this);
 
-        uint8_t ptsBuf[8];
-        uint8_t sizeBuf[4];
         auto acquireVideoPacket = [this]() -> EncodedVideoPacket* {
             auto waitStart = std::chrono::steady_clock::now();
             int64_t lastLogBucket = -1;
@@ -167,35 +123,20 @@ void ScrcpyStreamManager::videoThreadFunc() {
         };
 
         while (running_.load()) {
-            ScrcpyPacketMeta meta = readScrcpyVideoPacketMeta(readToBuffer, ptsBuf, sizeBuf,
-                                                              20 * 1024 * 1024, "VideoThread");
+            const auto meta = scrcpy_protocol::readHeader(readToBuffer, scrcpy_protocol::Stream::Video);
             if (meta.isSession) {
-                videoWidth_.store(meta.sessionWidth);
-                videoHeight_.store(meta.sessionHeight);
-                std::ostringstream oss;
-                oss << "{\"codecId\":" << codecId
-                    << ",\"width\":" << meta.sessionWidth
-                    << ",\"height\":" << meta.sessionHeight
-                    << ",\"codecType\":\"" << codecType << "\""
-                    << ",\"clientResized\":" << (meta.clientResized ? "true" : "false")
-                    << ",\"deviceName\":\"" << deviceName << "\"}";
-                emitEvent("video_size_changed", oss.str());
+                publishSession("video_size_changed", meta);
                 continue;
             }
-            EncodedVideoPacket* packet = readScrcpyPacketPayload<EncodedVideoPacket>(
-                readToBuffer, acquireVideoPacket, meta,
-                "VideoThread", "frame");
+            auto* packet = readScrcpyPacketPayload<EncodedVideoPacket>(
+                readToBuffer, acquireVideoPacket, meta);
             if (!packet) {
                 continue;
             }
             applyPacketMeta(packet, meta);
 
-            if (meta.isConfig) {
-                videoPackets_.cacheConfig(packet->data.data(), packet->data.size(), packet->submitFlags);
-                videoPackets_.recycle(packet);
-                continue;
-            }
-
+            // Video uses a non-dropping FIFO. Keep each codec config immediately
+            // before its own frames, even when the reader is ahead by a rotation.
             videoPackets_.enqueue(packet);
         }
     } catch (const std::exception& e) {
@@ -214,7 +155,6 @@ void ScrcpyStreamManager::videoThreadFunc() {
 }
 
 void ScrcpyStreamManager::videoDecodeThreadFunc() {
-    uint64_t appliedConfigSerial = 0;
     bool startupBuffered = false;
     bool rebuffering = false;
     bool starvationActive = false;
@@ -262,37 +202,6 @@ void ScrcpyStreamManager::videoDecodeThreadFunc() {
             starvationActive = false;
             rebuffering = false;
 
-            std::vector<uint8_t> configData;
-            uint32_t configFlags = 0;
-            uint64_t nextConfigSerial = appliedConfigSerial;
-            if (videoPackets_.copyPendingConfig(configData, configFlags, nextConfigSerial, appliedConfigSerial)) {
-                uint32_t cfgIndex = 0;
-                uint8_t* cfgData = nullptr;
-                int32_t cfgCapacity = 0;
-                void* cfgHandle = nullptr;
-                while (running_.load()) {
-                    int32_t ret = videoDecoder_->GetInputBuffer(&cfgIndex, &cfgData, &cfgCapacity, &cfgHandle, 10);
-                    if (ret == 0) {
-                        if (cfgCapacity >= static_cast<int32_t>(configData.size())) {
-                            std::memcpy(cfgData, configData.data(), configData.size());
-                            videoDecoder_->SubmitInputBuffer(cfgIndex, cfgHandle, 0,
-                                                             static_cast<int32_t>(configData.size()), configFlags);
-                            appliedConfigSerial = nextConfigSerial;
-                        } else {
-                            OH_LOG_ERROR(LOG_APP,
-                                "[VideoDecode] Config buffer too small: capacity=%{public}d size=%{public}zu",
-                                cfgCapacity, configData.size());
-                            videoDecoder_->SubmitInputBuffer(cfgIndex, cfgHandle, 0, 0, 0);
-                        }
-                        break;
-                    }
-                    if (ret != -2) {
-                        OH_LOG_ERROR(LOG_APP, "[VideoDecode] GetInputBuffer for config failed: %{public}d", ret);
-                        break;
-                    }
-                }
-            }
-
             uint32_t bufIndex = 0;
             uint8_t* bufData = nullptr;
             int32_t bufCapacity = 0;
@@ -300,7 +209,7 @@ void ScrcpyStreamManager::videoDecodeThreadFunc() {
             int32_t getBufRet = -1;
             while (running_.load()) {
                 getBufRet = videoDecoder_->GetInputBuffer(&bufIndex, &bufData, &bufCapacity, &bufHandle, 10);
-                if (getBufRet == 0 || getBufRet != -2) {
+                if (getBufRet != -2) {
                     break;
                 }
             }

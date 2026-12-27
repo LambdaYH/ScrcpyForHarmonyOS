@@ -230,7 +230,6 @@ int32_t AudioDecoderNative::Init(const char* codecType, int32_t sampleRate, int3
         mimeType = OH_AVCODEC_MIMETYPE_AUDIO_OPUS;
     }
 
-    OH_LOG_INFO(LOG_APP, "[AudioNative] Creating decoder with MIME: %{public}s", mimeType);
 
     // 创建解码器
     decoder_ = OH_AudioCodec_CreateByMime(mimeType, false);
@@ -286,7 +285,6 @@ int32_t AudioDecoderNative::Init(const char* codecType, int32_t sampleRate, int3
         return ret;
     }
 
-    OH_LOG_INFO(LOG_APP, "[AudioNative] Init success with codec %{public}s", codecType);
     return 0;
 }
 
@@ -312,7 +310,6 @@ int32_t AudioDecoderNative::Start() {
         constexpr int MAX_WAIT_COUNT = 200;  // 200 * 10ms = 2000ms
         while (waitCount < MAX_WAIT_COUNT) {
             if (context_->inputQueue.size_approx() > 0) {
-                 OH_LOG_INFO(LOG_APP, "[AudioNative] Initial input buffer available after %{public}dx10ms", waitCount);
                  break;
             }
             // 使用nanosleep替代sleep_for

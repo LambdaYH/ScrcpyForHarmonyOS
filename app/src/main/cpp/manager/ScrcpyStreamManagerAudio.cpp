@@ -28,7 +28,7 @@ void ScrcpyStreamManager::audioThreadFunc() {
 
         uint8_t codecBytes[4];
         readToBuffer(codecBytes, 4, AUDIO_HANDSHAKE_TIMEOUT_MS);
-        int32_t codecId = readInt32BEValue(codecBytes);
+        const uint32_t codecId = scrcpy_protocol::readU32(codecBytes);
 
         if (codecId == 0) {
             OH_LOG_INFO(LOG_APP, "[AudioThread] Audio disabled by server");
@@ -38,25 +38,10 @@ void ScrcpyStreamManager::audioThreadFunc() {
             return;
         }
         if (codecId == 1) {
-            OH_LOG_ERROR(LOG_APP, "[AudioThread] Audio config error from server");
-            audioReaderDone_.store(true);
-            audioPackets_.notifyAll();
-            return;
+            throw std::runtime_error("Audio configuration rejected by server");
         }
 
-        std::string codecName;
-        switch (codecId) {
-            case 0x6F707573: codecName = "opus"; break;
-            case 0x00616163: codecName = "aac"; break;
-            case 0x666C6163: codecName = "flac"; break;
-            case 0x00726177: codecName = "raw"; break;
-            default:
-                OH_LOG_WARN(LOG_APP, "[AudioThread] Unknown codec 0x%{public}x, fallback to opus", codecId);
-                codecName = "opus";
-                break;
-        }
-
-        OH_LOG_INFO(LOG_APP, "[AudioThread] Using codec: %{public}s", codecName.c_str());
+        const std::string codecName = scrcpy_protocol::audioCodec(codecId);
 
         audioDecoder_ = new AudioDecoderNative();
         int32_t initRet = audioDecoder_->Init(codecName.c_str(), config_.audioSampleRate, config_.audioChannelCount);
@@ -79,14 +64,10 @@ void ScrcpyStreamManager::audioThreadFunc() {
 
         audioDecodeThread_ = std::thread(&ScrcpyStreamManager::audioDecodeThreadFunc, this);
 
-        uint8_t ptsBuf[8];
-        uint8_t sizeBuf[4];
         while (running_.load()) {
-            ScrcpyPacketMeta meta = readScrcpyPacketMeta(readToBuffer, ptsBuf, sizeBuf, 1024 * 1024,
-                                                         "AudioThread");
-            EncodedAudioPacket* packet = readScrcpyPacketPayload<EncodedAudioPacket>(
-                readToBuffer, [this]() { return audioPackets_.acquireForWrite(); }, meta,
-                "AudioThread", "packet");
+            const auto meta = scrcpy_protocol::readHeader(readToBuffer, scrcpy_protocol::Stream::Audio);
+            auto* packet = readScrcpyPacketPayload<EncodedAudioPacket>(
+                readToBuffer, [this]() { return audioPackets_.acquireForWrite(); }, meta);
             if (!packet) {
                 continue;
             }
@@ -159,7 +140,7 @@ void ScrcpyStreamManager::audioDecodeThreadFunc() {
             int32_t getBufRet = -1;
             while (running_.load()) {
                 getBufRet = audioDecoder_->GetInputBuffer(&bufIndex, &bufData, &bufCapacity, &bufHandle, 10);
-                if (getBufRet == 0 || getBufRet != -2) {
+                if (getBufRet != -2) {
                     break;
                 }
             }

@@ -101,7 +101,11 @@ export class ServerManager {
   static buildServerArgs(device: Device, tunnelForward: boolean = true): string {
     const args: string[] = [];
     // 记录已添加的参数键，用于过滤 extraParams 中的重复项
-    const reservedKeys = new Set<string>();
+    // Native readers require three fixed channel roles and framed stream metadata.
+    const reservedKeys = new Set<string>([
+      'video', 'audio', 'control', 'tunnel_forward', 'raw_stream',
+      'send_device_meta', 'send_dummy_byte', 'send_stream_meta', 'send_frame_meta'
+    ]);
 
     // 辅助函数：添加参数并记录键名
     const addArg = (key: string, value: string | number | boolean): void => {
@@ -151,9 +155,6 @@ export class ServerManager {
     // 控制和行为参数
     addArg('control', true);
 
-    // Always reserve this key so legacy extraParams cannot silently override
-    // the selected tunnel mode.
-    reservedKeys.add('tunnel_forward');
     if (tunnelForward) {
       addArg('tunnel_forward', true);
     }

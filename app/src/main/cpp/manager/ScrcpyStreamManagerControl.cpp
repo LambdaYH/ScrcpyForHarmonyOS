@@ -89,7 +89,6 @@ void ScrcpyStreamManager::controlThreadFunc() {
         };
 
         uint8_t typeByte[1];
-        uint8_t lenData[4];
         uint8_t ackData[8];
         uint8_t uhidHeader[4];
         while (running_.load()) {
@@ -102,12 +101,8 @@ void ScrcpyStreamManager::controlThreadFunc() {
 
             switch (eventType) {
                 case 0: {
-                    readToBuffer(lenData, 4);
-                    int32_t clipLen = readInt32BEValue(lenData);
-                    if (clipLen > 0 && clipLen <= 100000) {
-                        auto clipTextData = readBytes(static_cast<size_t>(clipLen));
-                        std::string text(reinterpret_cast<char*>(clipTextData.data()), clipTextData.size());
-                        OH_LOG_DEBUG(LOG_APP, "[ControlThread] Clipboard received: %{public}zu bytes", text.size());
+                    const auto text = scrcpy_protocol::readClipboard(readToBuffer);
+                    if (!text.empty()) {
                         emitEvent("clipboard", text);
                     }
                     break;
@@ -136,8 +131,8 @@ void ScrcpyStreamManager::controlThreadFunc() {
                     break;
                 }
                 default:
-                    OH_LOG_DEBUG(LOG_APP, "[ControlThread] Unknown event type: %{public}d", eventType);
-                    break;
+                    // There is no common length field to skip an unknown message.
+                    throw std::runtime_error("Unknown device message " + std::to_string(eventType));
             }
         }
     } catch (const std::exception& e) {

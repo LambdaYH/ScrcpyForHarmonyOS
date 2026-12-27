@@ -2,23 +2,13 @@
 #include "stream/adapters/ForwardStreamAdapter.h"
 #include "stream/adapters/ReverseStreamAdapter.h"
 
-int32_t readInt32BEValue(const uint8_t* data) {
-    return (static_cast<int32_t>(data[0]) << 24) |
-           (static_cast<int32_t>(data[1]) << 16) |
-           (static_cast<int32_t>(data[2]) << 8) |
-           (static_cast<int32_t>(data[3]));
-}
+#include "multimedia/player_framework/native_avbuffer_info.h"
 
-int64_t readInt64BEValue(const uint8_t* data) {
-    uint64_t value = (static_cast<uint64_t>(data[0]) << 56) |
-                     (static_cast<uint64_t>(data[1]) << 48) |
-                     (static_cast<uint64_t>(data[2]) << 40) |
-                     (static_cast<uint64_t>(data[3]) << 32) |
-                     (static_cast<uint64_t>(data[4]) << 24) |
-                     (static_cast<uint64_t>(data[5]) << 16) |
-                     (static_cast<uint64_t>(data[6]) << 8) |
-                     static_cast<uint64_t>(data[7]);
-    return static_cast<int64_t>(value);
+namespace {
+uint32_t submitFlags(const scrcpy_protocol::PacketMeta& meta) {
+    return (meta.isConfig ? AVCODEC_BUFFER_FLAGS_CODEC_DATA : 0U) |
+           (meta.isKeyFrame ? AVCODEC_BUFFER_FLAGS_SYNC_FRAME : 0U);
+}
 }
 
 std::unique_ptr<IByteStream> createByteStream(Adb* adb, AdbChannel* channel, AdbStream* stream, const char* debugName) {
@@ -41,19 +31,19 @@ std::unique_ptr<IByteSink> createByteSink(Adb* adb, AdbChannel* channel, AdbStre
     return nullptr;
 }
 
-void applyPacketMeta(EncodedVideoPacket* packet, const ScrcpyPacketMeta& meta) {
+void applyPacketMeta(EncodedVideoPacket* packet, const scrcpy_protocol::PacketMeta& meta) {
     if (!packet) {
         return;
     }
     packet->pts = meta.pts;
-    packet->submitFlags = meta.submitFlags;
+    packet->submitFlags = submitFlags(meta);
     packet->isKeyFrame = meta.isKeyFrame;
 }
 
-void applyPacketMeta(EncodedAudioPacket* packet, const ScrcpyPacketMeta& meta) {
+void applyPacketMeta(EncodedAudioPacket* packet, const scrcpy_protocol::PacketMeta& meta) {
     if (!packet) {
         return;
     }
     packet->pts = meta.pts;
-    packet->submitFlags = meta.submitFlags;
+    packet->submitFlags = submitFlags(meta);
 }
