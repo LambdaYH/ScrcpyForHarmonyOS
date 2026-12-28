@@ -30,6 +30,42 @@ const { ControlPacket: packet } = load('client/tools/ControlPacket', { '@kit.Ark
 const { Device } = load('entity/Device', {});
 const { ServerManager } = load('helper/ServerManager', { './Logger': {} });
 
+test('saved capture orientation reaches the server after reloading device preferences', async () => {
+  const store = new Map([['devices', JSON.stringify([{ uuid: 'legacy', type: 0 }])]]);
+  const preferences = {
+    get: async (key, fallback) => store.get(key) ?? fallback,
+    put: async (key, value) => store.set(key, value),
+    flush: async () => {}
+  };
+  async function reload() {
+    const { PreferencesHelper } = load('helper/PreferencesHelper', {
+      '@ohos.data.preferences': { default: { getPreferences: async () => preferences } },
+      '../entity/Device': { Device },
+      './Logger': {}
+    });
+    const helper = PreferencesHelper.getInstance();
+    await helper.init({});
+    return helper;
+  }
+
+  const original = await reload();
+  assert.equal(original.getByUUID('legacy').captureOrientation, -1);
+  const angles = [-1, 0, 90, 180, 270];
+  for (const angle of angles) {
+    const device = new Device(String(angle), 0);
+    device.captureOrientation = angle;
+    await original.insert(device);
+  }
+  const restored = await reload();
+  for (const angle of angles) {
+    const device = restored.getByUUID(String(angle));
+    assert.equal(device.captureOrientation, angle);
+    const args = ServerManager.buildServerArgs(device).split(' ');
+    assert.deepEqual(args.filter(arg => arg.startsWith('capture_orientation=')),
+      angle === -1 ? [] : ['capture_orientation=' + angle]);
+  }
+});
+
 test('forward and reverse retain required 5.2 framing and channel layout', () => {
   const device = new Device('', 0);
   device.extraParams = ['video', 'audio', 'control', 'send-device-meta', 'send_dummy_byte',

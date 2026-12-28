@@ -71,6 +71,7 @@ export class PreferencesHelper {
     target.maxVideoBit = source.maxVideoBit ?? 8000000;
     target.crop = source.crop ?? '';
     target.displayId = source.displayId ?? 0;
+    target.captureOrientation = source.captureOrientation ?? -1;
 
     // 显示设置
     target.showBottomNavBar = source.showBottomNavBar ?? false;
