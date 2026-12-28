@@ -15,7 +15,18 @@ function load(path, mocks) {
   return exports;
 }
 
-const { ControlPacket: packet } = load('client/tools/ControlPacket', { '@kit.ArkTS': { buffer: Buffer } });
+const arkUtil = {
+  TextEncoder: { create: () => ({ encodeInto: text => {
+    if (!text.length) return undefined;
+    // Exercise a nonzero offset and ensure the shell never receives adjacent bytes.
+    const bytes = Buffer.from(text);
+    const storage = new Uint8Array(bytes.length + 8).fill(0xff);
+    storage.set(bytes, 4);
+    return storage.subarray(4, 4 + bytes.length);
+  } }) },
+  TextDecoder: { create: () => ({ decodeToString: data => Buffer.from(data).toString() }) }
+};
+const { ControlPacket: packet } = load('client/tools/ControlPacket', { '@kit.ArkTS': { util: arkUtil } });
 const { Device } = load('entity/Device', {});
 const { ServerManager } = load('helper/ServerManager', { './Logger': {} });
 
@@ -52,6 +63,8 @@ test('key, touch and scroll fields match the big-endian server reader', () => {
 });
 
 test('UTF-8 lengths exclude pooled buffer bytes and truncate at code point boundaries', () => {
+  assert.equal(Buffer.from(packet.createInjectText('')).toString('hex'), '0100000000');
+  assert.equal(packet.createSetClipboard('', 0n, false).byteLength, 14);
   assert.equal(Buffer.from(packet.createInjectText('中')).toString('hex'), '0100000003e4b8ad');
   const text = Buffer.from(packet.createInjectText('x'.repeat(299) + '中'));
   assert.equal(text.readUInt32BE(1), 299);
@@ -72,7 +85,7 @@ test('UHID lengths and offsets remain aligned', () => {
   assert.throws(() => packet.createUhidInput(1, new Uint8Array(65536)), RangeError);
 });
 
-test('split shell echo is excluded while server warnings and errors survive', async () => {
+test('server launch writes exactly one UTF-8 command and filters split shell echoes', async () => {
   const logs = [];
   const log = line => logs.push(line);
   const chunks = ['prompt $ CLASSPATH=/data/', 'local/tmp/app\r\n[server] INFO: device\n[ser',
@@ -82,15 +95,23 @@ test('split shell echo is excluded while server warnings and errors survive', as
     '../../helper/ServerManager': { ServerManager },
     '../../helper/AdbKeyManager': {},
     '@ohos.file.fs': {},
-    '@kit.ArkTS': { util: { TextDecoder: { create: () => ({ decodeToString: data => Buffer.from(data).toString() }) } } },
+    '@kit.ArkTS': { util: arkUtil },
     'libscrcpy_native.so': {
+      adbGetShell: async () => 2,
+      adbStreamWrite: async (adbId, streamId, data) => {
+        assert.equal(adbId, 1);
+        assert.equal(streamId, 2);
+        writes.push(Buffer.from(data).toString('utf8'));
+      },
       adbIsStreamClosed: () => !chunks.length,
       adbStreamRead: () => Uint8Array.from(Buffer.from(chunks.shift())).buffer
     }
   });
+  const writes = [];
   const client = new ClientStream(new Device('', 0));
   client.adbId = 1;
-  client.shellStreamId = 2;
-  await client.readShellOutputAsync(2);
+  await client.startServer('scid=12345678 video_codec=h265');
+  assert.deepEqual(writes, ['CLASSPATH=/data/local/tmp/scrcpy-server-5.2 app_process / ' +
+    'com.genymobile.scrcpy.Server 5.2 scid=12345678 video_codec=h265 2>&1\n']);
   assert.deepEqual(logs, ['[server] WARN: test', '[server] ERROR: failed']);
 });

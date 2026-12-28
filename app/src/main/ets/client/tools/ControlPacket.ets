@@ -1,4 +1,4 @@
-import { buffer } from '@kit.ArkTS';
+import { util } from '@kit.ArkTS';
 
 // Scrcpy Control Message Types - 匹配 ControlMessage.java
 export class ControlMessageType {
@@ -58,8 +58,11 @@ export class Action {
 // 注意：Scrcpy 使用大端序(big-endian)
 export class ControlPacket {
   private static utf8(text: string, maxBytes: number): Uint8Array {
-    const bytes = buffer.from(text, 'utf-8');
-    const data = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length);
+    // HarmonyOS returns undefined for encodeInto('').
+    if (text.length === 0) {
+      return new Uint8Array(0);
+    }
+    const data = util.TextEncoder.create('utf-8').encodeInto(text);
     if (data.length <= maxBytes) {
       return data;
     }

@@ -3,7 +3,7 @@ import { Device } from '../../entity/Device';
 import { AdbKeyManager } from '../../helper/AdbKeyManager';
 import { ServerManager } from '../../helper/ServerManager';
 import { LoggerClientStream } from '../../helper/Logger';
-import { buffer, util } from '@kit.ArkTS';
+import { util } from '@kit.ArkTS';
 import * as libscrcpy from 'libscrcpy_native.so';
 import fs from '@ohos.file.fs';
 
@@ -170,9 +170,9 @@ export class ClientStream {
     }
     const shellStreamId = this.shellStreamId;
 
-    const cmdBytes = buffer.from(cmd + '\n', 'utf-8');
-    await libscrcpy.adbStreamWrite(this.adbId, shellStreamId,
-      cmdBytes.buffer.slice(cmdBytes.byteOffset, cmdBytes.byteOffset + cmdBytes.length));
+    // NAPI writes the whole ArrayBuffer. Copy only the encoded view, including the final newline.
+    const cmdBytes = util.TextEncoder.create('utf-8').encodeInto(cmd + '\n');
+    await libscrcpy.adbStreamWrite(this.adbId, shellStreamId, new Uint8Array(cmdBytes).buffer);
 
     this.readShellOutputAsync(shellStreamId);
   }
